@@ -12,6 +12,7 @@ import type { CompanyProfile } from '~/components/booking/booking-constants';
 import { getDeploymentProfile } from '../../../server/lib/deployment-profile';
 import { resolveTurnstile } from '../../../server/lib/middleware/bot-protection';
 import { calculatePricingPreview, projectPricingPreview, readPricingPreview, type PreviewResponse, type PublicPricingPreview } from '../../../server/lib/booking/booking-pricing-preview';
+import { propertyLookupUrl, type PropertyLookupResult } from '../../../server/lib/booking/property-lookup-bridge';
 import { formatCurrency } from '@core/field-ui/shared/format';
 import { useDisplayLocale } from '~/hooks/useSessionContext';
 import { m } from '~/paraglide/messages';
@@ -20,7 +21,7 @@ function configFor(context: Route.LoaderArgs['context'], tenant: string) {
   const env=getCloudflareEnv(context);
   return readPricingPreview(env.BOOKING_PRICING_PREVIEW_JSON,tenant,getDeploymentProfile(env).mode);
 }
-type BookingOptions = {tenant:string;timezone:string;services:Record<string,CompanyProfile['services'][number]>;referral:string|null;preselected:{id:string;name:string}|null};
+type BookingOptions = {propertyLookupEnabled:boolean;tenant:string;timezone:string;services:Record<string,CompanyProfile['services'][number]>;referral:string|null;preselected:{id:string;name:string}|null};
 export async function loader({params,context,request}:Route.LoaderArgs) {
   const tenant=params.tenant??'';
   const config=configFor(context,tenant);
@@ -53,7 +54,7 @@ export async function loader({params,context,request}:Route.LoaderArgs) {
           if(data?.inspectorId) preselected={id:data.inspectorId,name:data.name??m.booking_inspector_default_name()};
         }
       }
-      booking={tenant,timezone:config.timezone,services,referral:ref&&/^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/.test(ref)?ref:null,preselected};
+      booking={propertyLookupEnabled:!!propertyLookupUrl(env.BOOKING_PROPERTY_LOOKUP_URL),tenant,timezone:config.timezone,services,referral:ref&&/^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/.test(ref)?ref:null,preselected};
     }
     return {profile,preview:projectPricingPreview(config),brand,booking};
   } catch {return {profile:null,preview:null,brand:EMPTY_BRAND,booking:null};}
@@ -94,6 +95,32 @@ export function PricingPreviewForm({preview,currency,profile,booking}:{preview:P
   const [retry,setRetry]=useState(0);
   const [address,setAddress]=useState('');
   const [addressPick,setAddressPick]=useState<PublicAddressSuggestion|null>(null);
+  const [propertyStatus,setPropertyStatus]=useState<'idle'|'loading'|'found'|'manual'>('idle');
+  const lookupEnabled=booking?.propertyLookupEnabled===true;
+  const tenant=booking?.tenant;
+  useEffect(()=>{
+    if(!lookupEnabled||!tenant||!addressPick) return;
+    if(!addressPick.city||!addressPick.state||!addressPick.zip){setPropertyStatus('manual');return;}
+    const ctrl=new AbortController();
+    setPropertyStatus('loading');
+    void (async()=>{
+      try{
+        const response=await fetch('/book/'+encodeURIComponent(tenant)+'/property',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({line1:addressPick.line1,city:addressPick.city,state:addressPick.state,zip:addressPick.zip}),signal:ctrl.signal});
+        const result=await response.json() as PropertyLookupResult;
+        if(ctrl.signal.aborted)return;
+        if(response.ok&&result.status==='found'){
+          if(result.sqft!==undefined)setSqft(value=>value||String(result.sqft));
+          if(result.year!==undefined)setYear(value=>value||String(result.year));
+          setPropertyStatus('found');
+        }else setPropertyStatus('manual');
+      }catch{if(!ctrl.signal.aborted)setPropertyStatus('manual');}
+    })();
+    return ()=>ctrl.abort();
+  },[lookupEnabled,tenant,addressPick]);
+  function changeAddress(value:string){
+    if(value!==address){setSqft('');setYear('');setPropertyStatus('idle');}
+    setAddress(value);
+  }
   const [bookingPending,setBookingPending]=useState(false);
   const [completed,setCompleted]=useState(false);
   const [hydrated,setHydrated]=useState(false);
@@ -117,11 +144,12 @@ export function PricingPreviewForm({preview,currency,profile,booking}:{preview:P
     <main className={`${card} space-y-6 lg:col-span-2`}>
       <div><h1 className="text-2xl font-bold text-ih-fg-1">{m.booking_pricing_heading()}</h1><p className="mt-2 text-sm text-ih-fg-2">{booking?m.booking_pricing_booking_notice():m.booking_pricing_preview_notice()}</p></div>
       <fieldset disabled={!hydrated||bookingPending||completed} className={completed?'hidden':'space-y-6'}>
-        {booking&&<div><label htmlFor="priced-property-address" className="text-sm font-semibold">{m.booking_field_address_label()}</label><PublicAddressAutocomplete id="priced-property-address" value={address} onValueChange={setAddress} onSelect={setAddressPick} placeholder={m.booking_step_property_address_placeholder()}/></div>}
+        {booking&&<div><label htmlFor="priced-property-address" className="text-sm font-semibold">{m.booking_field_address_label()}</label><PublicAddressAutocomplete id="priced-property-address" value={address} onValueChange={changeAddress} onSelect={setAddressPick} placeholder={m.booking_step_property_address_placeholder()}/></div>}
       <fieldset className="space-y-3"><legend className="mb-2 text-lg font-semibold">{m.booking_pricing_primary()}</legend>
         {preview.primary.map(s=><div key={s.id} className="rounded-md border border-ih-border p-3"><label className="flex items-start gap-3"><input className="mt-1 h-5 w-5 shrink-0" type="radio" name="primary" checked={serviceId===s.id} onChange={()=>setServiceId(s.id)}/><span className="min-w-0 flex-1 font-semibold">{s.name}</span><span className="shrink-0 text-sm">{s.priceCents===null?m.booking_pricing_custom():s.priceCents===0?m.booking_pricing_select_addons():m.booking_pricing_from({amount:money(s.priceCents)})}</span></label><Description text={s.description}/></div>)}
       </fieldset>
       <fieldset className="space-y-3"><legend className="mb-2 text-lg font-semibold">{m.booking_pricing_property()}</legend>
+        {lookupEnabled&&propertyStatus!=='idle'&&<p role="status" className="text-sm text-ih-fg-2">{propertyStatus==='loading'?m.booking_pricing_property_loading():propertyStatus==='found'?m.booking_pricing_property_found():m.booking_pricing_property_manual()}</p>}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="space-y-1 text-sm font-semibold">{m.booking_pricing_sqft()}<input className={field} type="number" min={1} max={100000} step={1} value={sqft} onChange={e=>setSqft(e.target.value)}/></label>
           <label className="space-y-1 text-sm font-semibold">{m.booking_pricing_year()}<input className={field} type="number" min={1700} max={preview.currentYear+1} step={1} value={year} onChange={e=>setYear(e.target.value)}/></label>
