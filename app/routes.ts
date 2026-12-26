@@ -28,6 +28,7 @@ export default [
   layout("routes/public-layout.tsx", [
     route("book/:tenant", "routes/public/booking.tsx"),
     route("book/:tenant/estimate", "routes/public/booking-estimate.tsx"),
+    route("book/:tenant/property", "routes/public/booking-property.ts"),
     route("report/:tenant/:id", "routes/public/report.tsx"),
     route(
       "agreements/sign/:tenant/:token",
