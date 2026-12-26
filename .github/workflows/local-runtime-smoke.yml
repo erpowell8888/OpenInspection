@@ -4,6 +4,9 @@ on:
     branches: ['spike/render-compatibility']
     paths: ['.github/workflows/local-runtime-smoke.yml', 'scripts/run-local-host.sh']
   workflow_dispatch:
+concurrency:
+  group: local-runtime-smoke-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -89,3 +92,101 @@ jobs:
           JS
           # A point-in-time estimate, not a cgroup limit or sizing guarantee.
           ps -s "$worker" -o rss= | awk '{sum += $1} END {if (!NR) exit 1; printf "Private runtime process-group RSS: %.1f MiB\\n", sum/1024}'
+      - name: Measure actual memory and CPU limits on a private runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f /sys/fs/cgroup/cgroup.controllers
+          test "$(systemctl is-system-running 2>/dev/null || true)" != offline
+          probe="$RUNNER_TEMP/runtime-probe.mjs"
+          cat > "$probe" <<'JS'
+          import assert from 'node:assert/strict';
+          import { randomBytes } from 'node:crypto';
+          const origin = process.env.TEST_ORIGIN;
+          const csrf = randomBytes(16).toString('hex');
+          // Synthetic credentials from tests/e2e/standalone-api.spec.ts only.
+          const login = await fetch(origin + '/api/auth/login', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-CSRF-Token': csrf,
+              Cookie: '__Host-csrf_token=' + csrf,
+            },
+            body: JSON.stringify({ email: 'admin@autotest.com', password: 'Password123!' }),
+          });
+          assert.equal(login.status, 200, 'Existing test admin must be able to log in after restart');
+          const token = login.headers.getSetCookie().join('; ').match(/__Host-inspector_token=([^;]+)/)?.[1];
+          assert.ok(token, 'Login must set the auth cookie');
+          const records = await fetch(origin + '/api/inspections?search=Evergreen', {
+            headers: { Authorization: 'Bearer ' + token },
+          });
+          assert.equal(records.status, 200);
+          const { data } = await records.json();
+          const inspections = Array.isArray(data) ? data : data?.inspections ?? [];
+          assert.ok(inspections.length > 0, 'The inspection created by the API suite must survive restart');
+          const restricted = await fetch(origin + '/inspections', { redirect: 'manual' });
+          assert.equal(restricted.status, 302, 'Anonymous access must still redirect');
+          console.log('Local runtime restart, login, inspection persistence and anonymous route guard passed.');
+          JS
+          # Each candidate gets a fresh COPY of the same synthetic fixture.
+          # The resource caps include all runtime descendants, not just Node.
+          test_cap() {
+            local label="$1" limit="$2" prebuilt="$3" heap="$4"
+            local unit="oi-smoke-$label" state="$RUNNER_TEMP/oi-$label"
+            local cgroup ready=0 rc=1
+            mkdir -p "$state" && cp -a .wrangler/state/. "$state/" || return 2
+            echo "=== $label: ${limit} MiB, 0.5 CPU, prebuilt=$prebuilt ==="
+            if ! sudo systemd-run --unit="$unit" --service-type=exec \
+              --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
+              --property=MemoryAccounting=yes --property=CPUAccounting=yes \
+              --property="MemoryMax=${limit}M" --property=MemorySwapMax=0 \
+              --property=CPUQuota=50% --property=OOMPolicy=kill \
+              --property=RuntimeMaxSec=160 --property=TimeoutStopSec=10 \
+              --setenv="PATH=$PATH" --setenv="HOME=$HOME" \
+              --setenv=WRANGLER_SEND_METRICS=false \
+              --setenv=OPENINSPECTION_RUNTIME_EXPERIMENT=1 \
+              --setenv="OPENINSPECTION_STATE_DIR=$state" \
+              --setenv=OPENINSPECTION_LOCAL_PORT=8791 \
+              --setenv="OPENINSPECTION_PREBUILT_ONLY=$prebuilt" \
+              --setenv="NODE_OPTIONS=$heap" \
+              /bin/bash scripts/run-local-host.sh; then
+              echo "Could not start constrained runtime."
+              sudo systemctl stop "$unit" || true
+              return 2
+            fi
+            cgroup="/sys/fs/cgroup$(systemctl show "$unit" -p ControlGroup --value)"
+            # Fail closed if the runner did not actually enforce both limits.
+            if ! test -r "$cgroup/memory.max" ||
+              [[ "$(cat "$cgroup/memory.max")" != "$((limit * 1024 * 1024))" ]] ||
+              [[ "$(cat "$cgroup/memory.swap.max")" != 0 ]] ||
+              ! awk '$1 != "max" && $1 * 2 == $2 {ok=1} END{exit !ok}' "$cgroup/cpu.max"; then
+              echo "Resource cap could not be verified (or runtime exited immediately)."
+              systemctl show "$unit" -p Result -p ExecMainStatus -p MemoryPeak
+              sudo systemctl stop "$unit" || true
+              return 2
+            fi
+            for attempt in $(seq 1 90); do
+              if curl --fail --silent --max-time 2 http://127.0.0.1:8791/status >/dev/null; then ready=1; break; fi
+              if ! systemctl is-active --quiet "$unit"; then break; fi
+              sleep 1
+            done
+            if [[ "$ready" == 1 ]] && TEST_ORIGIN=http://127.0.0.1:8791 timeout 40s node "$probe"; then
+              rc=0
+            fi
+            systemctl show "$unit" -p Result -p ExecMainStatus -p MemoryCurrent -p MemoryPeak
+            if test -r "$cgroup/memory.events"; then cat "$cgroup/memory.events"; fi
+            sudo systemctl stop "$unit" || true
+            echo "Candidate $label result: $rc"
+            return "$rc"
+          }
+          baseline=0
+          lean=0
+          headroom=0
+          if test_cap baseline512 512 0 ""; then baseline=1; fi
+          if test_cap prebuilt512 512 1 "--max-old-space-size=160"; then
+            lean=1
+            if test_cap prebuilt384 384 1 "--max-old-space-size=160"; then headroom=1; fi
+          fi
+          echo "Runtime constrained smoke: baseline512=$baseline prebuilt512=$lean prebuilt384=$headroom"
+          # This is an experimental sizing gate, not a production readiness claim.
+          [[ "$baseline" == 1 || "$lean" == 1 ]]
