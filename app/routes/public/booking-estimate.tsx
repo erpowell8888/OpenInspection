@@ -96,6 +96,8 @@ export function PricingPreviewForm({preview,currency,profile,booking}:{preview:P
   const [addressPick,setAddressPick]=useState<PublicAddressSuggestion|null>(null);
   const [bookingPending,setBookingPending]=useState(false);
   const [completed,setCompleted]=useState(false);
+  const [hydrated,setHydrated]=useState(false);
+  useEffect(()=>setHydrated(true),[]);
   const unitVisible=preview.unitServiceIds.includes(serviceId);
   const quantityVisible=addons.includes(preview.quantityAddonId);
   const waiverVisible=preview.waiverEnabled&&addons.includes(preview.waiverAddonId);
@@ -114,7 +116,7 @@ export function PricingPreviewForm({preview,currency,profile,booking}:{preview:P
   return <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-3 lg:gap-6">
     <main className={`${card} space-y-6 lg:col-span-2`}>
       <div><h1 className="text-2xl font-bold text-ih-fg-1">{m.booking_pricing_heading()}</h1><p className="mt-2 text-sm text-ih-fg-2">{booking?m.booking_pricing_booking_notice():m.booking_pricing_preview_notice()}</p></div>
-      <fieldset disabled={bookingPending||completed} className={completed?'hidden':'space-y-6'}>
+      <fieldset disabled={!hydrated||bookingPending||completed} className={completed?'hidden':'space-y-6'}>
         {booking&&<div><label htmlFor="priced-property-address" className="text-sm font-semibold">{m.booking_field_address_label()}</label><PublicAddressAutocomplete id="priced-property-address" value={address} onValueChange={setAddress} onSelect={setAddressPick} placeholder={m.booking_step_property_address_placeholder()}/></div>}
       <fieldset className="space-y-3"><legend className="mb-2 text-lg font-semibold">{m.booking_pricing_primary()}</legend>
         {preview.primary.map(s=><div key={s.id} className="rounded-md border border-ih-border p-3"><label className="flex items-start gap-3"><input className="mt-1 h-5 w-5 shrink-0" type="radio" name="primary" checked={serviceId===s.id} onChange={()=>setServiceId(s.id)}/><span className="min-w-0 flex-1 font-semibold">{s.name}</span><span className="shrink-0 text-sm">{s.priceCents===null?m.booking_pricing_custom():s.priceCents===0?m.booking_pricing_select_addons():m.booking_pricing_from({amount:money(s.priceCents)})}</span></label><Description text={s.description}/></div>)}
