@@ -1,6 +1,7 @@
 // Explicit local bootstrap and start. No remote account setup or implicit seed.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 import { openNativeEngine } from './engine';
 import { createNativeServer } from './http';
 import { hashPassword } from '../server/lib/password';
@@ -38,7 +39,7 @@ async function main() {
         const port=Number(process.env.PORT??(origin.port||3000));
         if (origin.protocol==='http:' && (!['127.0.0.1','::1'].includes(host) || Number(origin.port||80)!==port)) throw new Error('HTTP preview must bind to the matching loopback port');
         if (!Number.isInteger(port)||port<1||port>65535) throw new Error('Invalid port');
-        const server=createNativeServer(engine,OI_NATIVE_ORIGIN,{brand:process.env.OI_NATIVE_BRAND_NAME});
+        const server=createNativeServer(engine,OI_NATIVE_ORIGIN,{brand:process.env.OI_NATIVE_BRAND_NAME,photoDir:resolve(process.env.OI_NATIVE_PHOTO_DIR??OI_NATIVE_DB+'.photos')});
         server.on('error',()=>{console.error('Native HTTP listener failed');engine.close();process.exitCode=1;});
         server.listen(port,host,()=>console.log('Native inspection HTTP server listening'));
         const stop=()=>server.close(()=>engine.close());
