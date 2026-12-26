@@ -10,6 +10,7 @@ import { writeAuditLogWithSlug } from '../../lib/audit';
 import { fireAutomation } from '../inspection/shared';
 import { syncInspectionAssignments } from '../../lib/db/assignment-links';
 import { INSPECTION_STATUS } from '../../lib/status/inspection-status';
+import { verifyBookingPrice } from './verified-booking-price';
 import { admitBooking } from './booking-admission';
 import { resolveBookingAgentReferral, attachBookingPeople } from './booking-people';
 import { dispatchBookingConfirmation } from './booking-confirmation';
@@ -73,6 +74,9 @@ export async function fulfillBooking(
     const service = c.var.services.booking;
     const db = drizzle(c.env.DB);
 
+    const priced = await verifyBookingPrice(c.env, c.var.profile, db, tenantId, body);
+    if (priced) body = { ...body, services: [{serviceId: priced.nativeServiceId}] };
+
     const { inspectorId, requestedTime, tenantTz, isWidgetSubmit, originHeader, place, routing } =
         await admitBooking(c, db, deps.d1, tenantId, body);
 
@@ -83,6 +87,9 @@ export async function fulfillBooking(
         env: c.env, profile: c.var.profile, db, tenantId, body,
     });
     const expectedDepositCents = preauthResult.expectedDepositCents;
+    if (priced && (preauthResult.status !== 'not-required' || (expectedDepositCents ?? 0) !== 0)) {
+        throw Errors.BadRequest('Online deposits are not available for this estimate.');
+    }
     if (preauthResult.status === 'replay') {
         const b = preauthResult.booking;
         return c.json({
@@ -140,10 +147,13 @@ export async function fulfillBooking(
         // Total booked minutes across the selected services (back-to-back); NULL when none carries a
         // duration, so the window the customer picked is used.
         const bookedServiceDurationMin = svcRows.reduce((sum, s) => sum + (s.durationMinutes ?? 0), 0) || null;
+        if (priced && (svcRows.length !== 1 || !svcRows[0]?.active || (bookedServiceDurationMin ?? 0) < priced.durationMinutes)) {
+            throw Errors.Conflict('The service has changed. Please calculate and confirm the estimate again.');
+        }
         const subs = svcRows.map(s => {
             const sub: { templateId: string; price: number } = {
                 templateId: s.templateId ?? '',
-                price:      s.price ?? 0,
+                price:      priced?.totalCents ?? s.price ?? 0,
             };
             if (!sub.templateId) throw Errors.BadRequest(`Service '${s.name}' has no template configured.`);
             return sub;
@@ -156,6 +166,7 @@ export async function fulfillBooking(
             inspectorId,
             referredByAgentId: resolvedAgentContactId,
             schedule:        scheduleFor(bookedServiceDurationMin),
+            ...(priced ? { notes: priced.notes } : {}),
         }, subs);
         createdRequestId = created.id;
         allInspectionIds = created.inspections.map(i => i.id);
