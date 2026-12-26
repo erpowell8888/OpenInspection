@@ -1,4 +1,6 @@
-import { useLoaderData } from "react-router";
+import { redirect, useLoaderData } from "react-router";
+import { getCloudflareEnv } from "~/lib/load-context";
+import { getDeploymentProfile } from "../../../server/lib/deployment-profile";
 import type { Route } from "./+types/booking";
 import { createApi } from "~/lib/api-client.server";
 import { getToken } from "~/lib/session.server";
@@ -28,6 +30,12 @@ interface AgentInspectorLink {
 export async function loader({ params, request, context }: Route.LoaderArgs) {
   // F7 — capture agent referral slug from ?ref= query parameter
   const url = new URL(request.url);
+  const env = getCloudflareEnv(context);
+  // Opt-in only. Do not offer the old flat-price submission when the native
+  // API requires a verified estimate. Preserve referral and inspector links.
+  if (env.BOOKING_PRICING_BOOKING_ENABLED === "1" && getDeploymentProfile(env).mode === "standalone") {
+    return redirect(`/book/${encodeURIComponent(params.tenant ?? "")}/estimate${url.search}`);
+  }
   const refRaw = url.searchParams.get("ref");
   const agentRefSlug =
     refRaw && /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/.test(refRaw)
