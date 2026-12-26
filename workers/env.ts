@@ -43,6 +43,8 @@ export type WorkerEnv = Env & {
   BOOKING_PRICING_PREVIEW_JSON?: string;
   /** Separate standalone opt-in for submitting a verified estimate to the native booking API. */
   BOOKING_PRICING_BOOKING_ENABLED?: string;
+  /** Optional HTTPS endpoint on the existing capped property-data service. */
+  BOOKING_PROPERTY_LOOKUP_URL?: string;
   /**
    * Base URL of the API when it is reached over HTTP instead of the in-process
    * self-binding. Lives only in the gitignored wrangler.local / wrangler.saas
