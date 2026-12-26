@@ -1,11 +1,11 @@
 // Internal native service composition. Not an HTTP API or session boundary.
 import { drizzle } from 'drizzle-orm/d1';
-import { eq } from 'drizzle-orm';
+import { eq, and } from 'drizzle-orm';
 import * as schema from '../server/lib/db/schema';
 import { createScopedDb } from '../server/lib/db/scoped';
 import { AuthService } from '../server/services/auth.service';
 import { TemplateService } from '../server/services/template.service';
-import { isAdminRole } from '../server/lib/auth/roles';
+import { ROLE, isAdminRole } from '../server/lib/auth/roles';
 import { CreateTemplateSchema } from '../server/lib/validations/template.schema';
 import { CreateInspectionSchema } from '../server/lib/validations/inspection.schema';
 import { openNativeDatabase } from './sqlite.mjs';
@@ -25,6 +25,7 @@ export function openNativeEngine(file: string, migrationDir: string, tenantId: s
         db,
         close: native.close,
         async authenticateOwner(email: string, password: string) {
+            const authenticatedAt = Math.floor(Date.now() / 1000);
             const user = await auth.validateCredentials(email, password, tenantId);
             const workspace = await db.select({ status: schema.tenants.status }).from(schema.tenants)
                 .where(eq(schema.tenants.id, tenantId)).get();
@@ -39,6 +40,22 @@ export function openNativeEngine(file: string, migrationDir: string, tenantId: s
             };
             return {
                 userId: user.id,
+                // Browser sessions are deliberately owner-only until manager capabilities
+                // and the upstream TOTP challenge flow are ported. Recheck all state
+                // on every request, including the durable session invalidation marker.
+                async isBrowserSessionCurrent() {
+                    const current = await db.select({ role: schema.users.role, deletedAt: schema.users.deletedAt,
+                        totpEnabled: schema.users.totpEnabled, passwordHash: schema.users.passwordHash,
+                        status: schema.tenants.status }).from(schema.users)
+                        .innerJoin(schema.tenants, eq(schema.users.tenantId, schema.tenants.id))
+                        .where(and(eq(schema.users.id, user.id), eq(schema.users.tenantId, tenantId))).get();
+                    const marker = await db.select({ invalidatedAt: schema.sessionInvalidations.invalidatedAt })
+                        .from(schema.sessionInvalidations).where(eq(schema.sessionInvalidations.subject, user.id)).get();
+                    return !!current && current.role === ROLE.OWNER && !current.deletedAt && !current.totpEnabled
+                        && current.status === 'active' && current.passwordHash === user.passwordHash
+                        && (!marker || authenticatedAt > marker.invalidatedAt);
+                },
+                listTemplates: () => sdb.list(schema.templates),
                 createTemplate: async (input: unknown) => {
                     const parsed = CreateTemplateSchema.parse(input);
                     return templates.createTemplate(tenantId, parsed.name, parsed.schema);
