@@ -223,6 +223,37 @@ test.describe.serial('Standalone Browser Tests', () => {
         }
     });
 
+    test('UI-12c: configured standalone estimate recomputes on server without booking writes', async ({ page }, testInfo) => {
+        const bookingWrites: string[] = [];
+        page.on('request', request => {
+            if (request.method() !== 'GET' && /\/api\/public\/book|deposit-intent|concierge-book/.test(request.url())) bookingWrites.push(request.url());
+        });
+        await page.setViewportSize({width:1280,height:900});
+        await page.goto(`${BASE_URL}/book/${TENANT_SLUG}/estimate`, { timeout: NAV_TIMEOUT, waitUntil:'networkidle' });
+        await expect(page.getByRole('heading', {name:'Calculate your inspection estimate'})).toBeVisible();
+        await expect(page.getByTestId('pricing-preview-total')).toHaveText('—');
+        await page.getByLabel('Square footage', {exact:true}).fill('2001');
+        await page.getByLabel('Year built', {exact:true}).fill('1990');
+        await expect(page.getByTestId('pricing-preview-total')).toHaveText('$315.00', {timeout:10000});
+        await page.getByRole('checkbox', {name:'Optional discount'}).uncheck();
+        await expect(page.getByTestId('pricing-preview-total')).toHaveText('$340.00', {timeout:10000});
+        await page.getByRole('checkbox', {name:/Sample test/}).check();
+        await expect(page.getByTestId('pricing-preview-total')).toHaveText('$430.00', {timeout:10000});
+        await page.getByText('Service information', {exact:true}).first().click();
+        await expect(page.getByText('A visual inspection of accessible building systems.')).toBeVisible();
+        await page.screenshot({path:testInfo.outputPath('booking-pricing-desktop.png'),fullPage:true});
+        await page.setViewportSize({width:390,height:844});
+        expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+        await page.screenshot({path:testInfo.outputPath('booking-pricing-mobile.png'),fullPage:true});
+        await page.evaluate(()=>document.documentElement.setAttribute('data-color-scheme','dark'));
+        await page.screenshot({path:testInfo.outputPath('booking-pricing-mobile-dark.png'),fullPage:true});
+        await page.getByRole('radio',{name:/Custom inspection/}).check();
+        await expect(page.getByTestId('pricing-preview-total')).toHaveText('Custom quote',{timeout:10000});
+        expect(bookingWrites).toEqual([]);
+        await page.goto(`${BASE_URL}/book/unknown-tenant/estimate`,{timeout:NAV_TIMEOUT});
+        await expect(page.getByText('This estimate preview is not available.')).toBeVisible();
+    });
+
     // ── Inspection Edit Page ──────────────────────────────────────────────────
 
     test('UI-13: Inspection edit page loads the RR editor', async ({ page }) => {
