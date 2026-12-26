@@ -1,7 +1,8 @@
 // Acceptance tests hit a real HTTP socket and the existing engine, with synthetic data.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import sharp from 'sharp';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,7 +27,7 @@ async function fixture(run: (ctx: { call: ReturnType<typeof client>; engine: Ret
     const dir=mkdtempSync(join(tmpdir(),'oi-http-'));
     const engine=openNativeEngine(join(dir,'native.sqlite'),migrations,'preview');
     let time=Date.now();
-    const server=createNativeServer(engine,origin,{now:()=>time,brand:'Example Inspection Company'});
+    const server=createNativeServer(engine,origin,{now:()=>time,brand:'Example Inspection Company',photoDir:join(dir,'native.sqlite.photos')});
     try {
         await bootstrapOwner(engine,'preview',email,password);
         await assert.rejects(bootstrapOwner(engine,'preview',email,password));
@@ -38,11 +39,13 @@ async function fixture(run: (ctx: { call: ReturnType<typeof client>; engine: Ret
     }
 }
 function client(port: number) {
-    return (path: string, opts: { body?: unknown; form?: Record<string,string>; cookie?: string; origin?: string; method?: string; host?: string } = {})=>new Promise<{status:number;body:string;cookie:string;location:string;headers:import('node:http').IncomingHttpHeaders}>((resolve,reject)=>{
-        const body=opts.form?new URLSearchParams(opts.form).toString():opts.body===undefined?undefined:JSON.stringify(opts.body);
+    return (path: string, opts: { body?: unknown; multipart?:{fields:Record<string,string>;bytes:Buffer}; form?: Record<string,string>; cookie?: string; origin?: string; method?: string; host?: string } = {})=>new Promise<{status:number;body:string;bytes:Buffer;cookie:string;location:string;headers:import('node:http').IncomingHttpHeaders}>((resolve,reject)=>{
+        const boundary='oi-test-'+crypto.randomUUID();
+        const multipart=opts.multipart?Buffer.concat([...Object.entries(opts.multipart.fields).map(([k,v])=>Buffer.from('--'+boundary+'\r\nContent-Disposition: form-data; name="'+k+'"\r\n\r\n'+v+'\r\n')),Buffer.from('--'+boundary+'\r\nContent-Disposition: form-data; name="photo"; filename="test.jpg"\r\nContent-Type: image/jpeg\r\n\r\n'),opts.multipart.bytes,Buffer.from('\r\n--'+boundary+'--\r\n')]):undefined;
+        const body=multipart??(opts.form?new URLSearchParams(opts.form).toString():opts.body===undefined?undefined:JSON.stringify(opts.body));
         const method=opts.method??(body===undefined?'GET':'POST');
-        const req=request({hostname:'127.0.0.1',port,path,method,headers:{Host:opts.host??'inspection.example.invalid',...(method==='POST'?{Origin:opts.origin??origin}:{}),...(opts.cookie?{Cookie:opts.cookie}:{}),...(body!==undefined?{'Content-Type':opts.form?'application/x-www-form-urlencoded':'application/json','Content-Length':Buffer.byteLength(body)}:{})}},res=>{
-            let data='';res.setEncoding('utf8');res.on('data',chunk=>data+=chunk);res.on('end',()=>resolve({status:res.statusCode!,body:data,cookie:res.headers['set-cookie']?.[0]??'',location:res.headers.location??'',headers:res.headers}));
+        const req=request({hostname:'127.0.0.1',port,path,method,headers:{Host:opts.host??'inspection.example.invalid',...(method==='POST'?{Origin:opts.origin??origin}:{}),...(opts.cookie?{Cookie:opts.cookie}:{}),...(body!==undefined?{'Content-Type':multipart?'multipart/form-data; boundary='+boundary:opts.form?'application/x-www-form-urlencoded':'application/json','Content-Length':Buffer.byteLength(body)}:{})}},res=>{
+            const chunks:Buffer[]=[];res.on('data',chunk=>chunks.push(chunk));res.on('end',()=>resolve({status:res.statusCode!,bytes:Buffer.concat(chunks),body:Buffer.concat(chunks).toString('utf8'),cookie:res.headers['set-cookie']?.[0]??'',location:res.headers.location??'',headers:res.headers}));
         });
         req.on('error',reject);req.end(body);
     });
@@ -193,4 +196,43 @@ test('native field editor saves canonical ratings, reusable and custom defects, 
     assert.equal((await call(path,{cookie,form:{...form,version:version(after.body)}})).status,409);
     const untouched=(await engine.db.select().from(schema.inspectionResults))[0]!;
     assert.deepEqual(untouched.data,row.data);
+}));
+
+test('private photo upload, captions, resizing, metadata removal, scope, stale edits and detachment',()=>fixture(async({call,engine,file})=>{
+    const cookie=pair((await call('/login',{form:{email,password}})).cookie);
+    const t=await call('/api/native/templates',{cookie,body:template});
+    assert.equal(t.status,201,t.body);
+    for(const id of ['photo-job','other-job']){
+        const r=await call('/api/native/inspections',{cookie,body:{id,propertyAddress:'100 Synthetic Avenue',clientName:'Synthetic Client',templateId:JSON.parse(t.body).id,date:'2027-01-05T12:00:00Z'}});
+        assert.equal(r.status,201,r.body);
+    }
+    const base='/inspections/photo-job/photos', edit='/inspections/photo-job/edit';
+    const version=(html:string)=>{const v=html.match(/name="version" value="([a-f0-9]{64})"/)?.[1];assert.ok(v);return v;};
+    const first=await call(edit,{cookie});assert.match(first.body,/capture="environment"/);
+    const fields={section:'s_general',item:'roof',version:version(first.body),caption:'Roof <test>'};
+    const bytes=await sharp({create:{width:2200,height:100,channels:3,background:'#aabbcc'}}).withMetadata().jpeg().toBuffer();
+    assert.ok((await sharp(bytes).metadata()).exif);
+    const multipart={fields,bytes};
+    assert.equal((await call(base,{multipart})).status,401);
+    assert.equal((await call(base,{cookie,multipart,origin:'https://untrusted.example.invalid'})).status,403);
+    assert.ok([400,415].includes((await call(base,{cookie,multipart:{fields,bytes:Buffer.from('not a photo')}})).status));
+    const saved=await call(base,{cookie,multipart});assert.equal(saved.status,303,saved.body);
+    const after=await call(saved.location,{cookie});assert.match(after.body,/Photo updated/);assert.match(after.body,/Roof &lt;test&gt;/);
+    const photoId=after.body.match(/name="photoId" value="([a-f0-9-]{36})"/)?.[1];assert.ok(photoId);
+    assert.ok(existsSync(join(file+'.photos',photoId+'.jpg')));
+    const url=base+'/'+photoId;
+    assert.equal((await call(url)).status,401);
+    assert.equal((await call('/inspections/other-job/photos/'+photoId,{cookie})).status,404);
+    const image=await call(url,{cookie});assert.equal(image.status,200);assert.equal(image.headers['content-type'],'image/jpeg');assert.equal(image.headers['cache-control'],'no-store');
+    const meta=await sharp(image.bytes).metadata();assert.equal(meta.width,1920);assert.equal(meta.exif,undefined);
+    assert.equal((await call(base+'/edit',{cookie,form:{...fields,photoId,operation:'caption'}})).status,409);
+    const caption=await call(base+'/edit',{cookie,form:{...fields,version:version(after.body),caption:'Updated caption',photoId,operation:'caption'}});assert.equal(caption.status,303,caption.body);
+    const updated=await call(caption.location,{cookie});assert.match(updated.body,/Updated caption/);
+    const note=await call(edit,{cookie,form:{section:fields.section,item:fields.item,version:version(updated.body),rating:'Inspected',notes:'Saved after photo'}});assert.equal(note.status,303,note.body);
+    const current=await call(edit,{cookie});assert.match(current.body,/Saved after photo/);assert.match(current.body,/Updated caption/);
+    const reopened=openNativeEngine(file,migrations,'preview');
+    try{const owner=await reopened.authenticateOwner(email,password);assert.equal(await owner.findPhoto('photo-job',photoId),'native-photo/'+photoId+'.jpg');}finally{reopened.close();}
+    const removed=await call(base+'/edit',{cookie,form:{...fields,version:version(current.body),photoId,operation:'remove'}});assert.equal(removed.status,303,removed.body);
+    assert.equal((await call(url,{cookie})).status,404);
+    assert.ok(existsSync(join(file+'.photos',photoId+'.jpg')));
 }));
