@@ -35,7 +35,7 @@ export function createFindingEditor(db:DrizzleDB,binding:D1Database,tenantId:str
     let queue:Promise<unknown>=Promise.resolve();
     async function load(id:string) {
         const inspection=await db.select({id:schema.inspections.id,propertyAddress:schema.inspections.propertyAddress,date:schema.inspections.date,
-            reportStatus:schema.inspections.reportStatus,templateSnapshot:schema.inspections.templateSnapshot})
+            reportStatus:schema.inspections.reportStatus,yearBuilt:schema.inspections.yearBuilt,sqft:schema.inspections.sqft,templateSnapshot:schema.inspections.templateSnapshot})
             .from(schema.inspections).where(and(eq(schema.inspections.id,id),eq(schema.inspections.tenantId,tenantId))).get();
         if(!inspection) throw new EditorError(404,'Inspection not found');
         const {report,row}=await resolveAddressedResultsRow(db,tenantId,id);
@@ -68,7 +68,10 @@ export function createFindingEditor(db:DrizzleDB,binding:D1Database,tenantId:str
                 const states=Array.isArray(held[tab])?held[tab] as TabState[]:[];
                 return (item.tabs?.[tab]??[]).map(c=>{
                     const state=states.find(s=>s.cannedId===c.id);
-                    return {tab,id:c.id,title:c.title,comment:state?.comment||c.comment,included:resolveCannedIncluded(c,state?.included,good)};
+                    return {tab,id:c.id,title:c.title,comment:typeof state?.comment==='string'?state.comment:c.comment,included:resolveCannedIncluded(c,state?.included,good),
+                        category:tab==='defects'?(typeof state?.category==='string'?state.category:'category' in c?c.category:''):'',
+                        location:tab==='defects'?(typeof state?.location==='string'?state.location:'location' in c?c.location:''):'',
+                        extraMedia:tab==='defects'&&((Array.isArray(state?.photos)&&state.photos.length>0)||('photos' in c&&Array.isArray(c.photos)&&c.photos.length>0))};
                 });
             });
             const custom=object(current.customComments).defects;
@@ -76,10 +79,10 @@ export function createFindingEditor(db:DrizzleDB,binding:D1Database,tenantId:str
             const photos=photoEntries.flatMap(p=>{const match=typeof p?.key==='string'?photoKeyPattern.exec(p.key):null;return match&&p.mediaType!=='video'?[{id:match[1]!,caption:typeof p.caption==='string'?p.caption:''}]:[];});
             return {id:item.id,key,label:item.label,type:item.type,description:item.description,rating,notes:typeof current.notes==='string'?current.notes:'',
                 levels:levels.map(l=>({id:l.id,label:l.label??l.id})),comments,
-                custom:Array.isArray(custom)?custom:[],photos,editable:!locked&&!legacy&&item.type==='rich',
+                custom:Array.isArray(custom)?custom:[],photos,legacy,unsupportedMedia:photoEntries.length!==photos.length||photoEntries.some(p=>p?.annotatedKey||p?.croppedKey),editable:!locked&&!legacy&&item.type==='rich',
                 version:hash([report.id,snapshot,item.id,current]),current};
         })}));
-        return {inspection,report,locked,sections};
+        return {inspection,report,locked,sections,unmappedResults:Object.keys(data).filter(k=>!seen.has(k)&&(!k.startsWith('_')||k.includes(':'))).length,collaborative:!!collab};
     }
     function save(id:string,input:Entry,userId:string,authorize:()=>Promise<boolean>) {
         const pending=queue.then(async()=>{
@@ -159,5 +162,20 @@ export function createFindingEditor(db:DrizzleDB,binding:D1Database,tenantId:str
         if(!editor.sections.some(s=>s.items.some(i=>i.photos.some(p=>p.id===photoId))))throw new EditorError(404,'Photo not found');
         return 'native-photo/'+photoId+'.jpg';
     }
-    return {load,save,changePhoto,findPhoto};
+    function loadReport(id:string) {
+        const pending=queue.then(async()=>{
+            const editor=await load(id);
+            // Tenant predicates apply to every joined record, not just the inspection.
+            const clients=await db.select({name:schema.contacts.name}).from(schema.inspectionPeople)
+                .innerJoin(schema.contacts,and(eq(schema.contacts.id,schema.inspectionPeople.contactId),eq(schema.contacts.tenantId,tenantId)))
+                .innerJoin(schema.contactRoleProfiles,and(eq(schema.contactRoleProfiles.id,schema.inspectionPeople.roleProfileId),eq(schema.contactRoleProfiles.tenantId,tenantId)))
+                .where(and(eq(schema.inspectionPeople.tenantId,tenantId),eq(schema.inspectionPeople.inspectionId,id),eq(schema.contactRoleProfiles.kind,'client')));
+            const categories=await db.select({id:schema.defectCategories.id,name:schema.defectCategories.name}).from(schema.defectCategories)
+                .where(eq(schema.defectCategories.tenantId,tenantId));
+            return {...editor,clients:[...new Set(clients.map(c=>c.name))],categories};
+        });
+        queue=pending.catch(()=>{});
+        return pending;
+    }
+    return {load,save,changePhoto,findPhoto,loadReport};
 }
