@@ -203,7 +203,7 @@ test.describe.serial('Standalone Browser Tests', () => {
             const estimate = page.getByRole('complementary', { name: 'Total' });
             await expect(estimate).toBeVisible();
             await expect(estimate.getByRole('status')).toHaveText('—');
-            const pricedMode = process.env.GITHUB_REF_NAME === 'feature/customer-priced-booking';
+            const pricedMode = ['feature/customer-priced-booking','feature/inspection-workflow'].includes(process.env.GITHUB_REF_NAME??'');
             if (pricedMode) {
                 await expect(page).toHaveURL(/\/estimate$/);
                 await expect(page.getByRole('heading',{name:'Calculate your inspection estimate'})).toBeVisible();
