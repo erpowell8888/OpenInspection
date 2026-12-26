@@ -41,6 +41,8 @@ export type WorkerEnv = Env & {
   SESSION_SECRET?: string;
   /** Optional standalone-only, tenant-scoped pricing preview configuration (JSON). No booking writes. */
   BOOKING_PRICING_PREVIEW_JSON?: string;
+  /** Separate standalone opt-in for submitting a verified estimate to the native booking API. */
+  BOOKING_PRICING_BOOKING_ENABLED?: string;
   /**
    * Base URL of the API when it is reached over HTTP instead of the in-process
    * self-binding. Lives only in the gitignored wrangler.local / wrangler.saas
