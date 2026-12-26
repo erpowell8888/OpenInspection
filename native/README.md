@@ -131,3 +131,9 @@ slice. Photos, full template authoring, editing existing custom defects,
 multi-unit/ancillary reports, report publishing and offline field use remain
 future milestones. Do not point the preview at the same database as another
 writer or a live deployment. No schema migrations or Worker routes changed.
+
+### Private native finding photos
+
+The native field editor offers device camera capture or a file picker, captions, and authenticated image viewing. The server accepts single JPEG, PNG, WebP or compatible HEIF images up to 10 MiB and 25 megapixels, rotates to the correct orientation, saves a JPEG no larger than 1920 pixels on either axis, and removes metadata (including GPS). Some HEIC encodings are not supported by the bundled decoder; select JPEG or PNG if conversion fails. One upload at a time and at most 30 photos per finding. Save notes before uploading because each update changes the optimistic edit token.
+
+The default private photo directory is the SQLite filename plus `.photos`; override with `OI_NATIVE_PHOTO_DIR` if required. In Render, both database and photo directory must be on the persistent disk, not the ephemeral filesystem. The directory must be private (0700), and never exported as static assets. Back up the database and photo directory together using private backup storage, never public GitHub. Removal detaches the photo from the finding; bytes are retained pending a safe unused-file cleanup process. This milestone does not include offline upload, bulk uploads, report publishing, or a device-specific camera test; verify actual iPhone capture and peak memory on the intended Render plan before production use.
