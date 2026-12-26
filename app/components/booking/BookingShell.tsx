@@ -86,21 +86,24 @@ export function BookingShell({
   children: ReactNode;
 }) {
   return (
-    <div className="min-h-screen bg-ih-bg-app py-12 px-4" style={brandTokens(brand.primaryColor)}>
-      <div className="max-w-2xl mx-auto">
+    <div className="min-h-screen bg-ih-bg-app px-4 py-5 sm:px-6 sm:py-8" style={brandTokens(brand.primaryColor)}>
+      <div className="mx-auto max-w-6xl">
         {/* Company header */}
-        <nav className="mb-8 flex items-center gap-3">
+        <header className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-ih-card border border-ih-border bg-ih-bg-card p-4 shadow-ih-card sm:mb-8 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
           {brand.logoUrl ? (
-            <img src={brand.logoUrl} alt={brand.companyName ?? profile.company ?? m.booking_logo_alt()} className="h-10 w-auto" />
+            <img src={brand.logoUrl} alt={brand.companyName ?? profile.company ?? m.booking_logo_alt()} className="h-12 w-auto max-w-40 object-contain" />
           ) : (
             <div className="w-10 h-10 rounded-full bg-ih-primary-tint flex items-center justify-center text-ih-primary-text text-lg font-bold">
               {profile.company.charAt(0)}
             </div>
           )}
           <div>
-            <p className="text-[15px] font-semibold text-ih-fg-1">{profile.company}</p>
+            <p className="break-words font-ih-display text-lg font-bold text-ih-fg-1">{profile.company}</p>
           </div>
-        </nav>
+          </div>
+          <ContactChannels email={brand.supportEmail} phone={brand.companyPhone} className="items-start sm:items-end" />
+        </header>
 
         {children}
 
