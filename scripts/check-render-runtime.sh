@@ -9,7 +9,7 @@ name="oi-memory-probe-${GITHUB_RUN_ID}"
 port=8789
 cleanup() {
   if docker inspect "$name" >/dev/null 2>&1; then
-    docker inspect --format 'Container memory limit: {{.HostConfig.Memory}}; OOM killed: {{.State.OOMKilled}}' "$name" || true
+    docker inspect --format 'Container memory limit: {{.HostConfig.Memory}}; exit: {{.State.ExitCode}}; OOM killed: {{.State.OOMKilled}}' "$name" || true
     docker rm -f "$name" >/dev/null || true
   fi
 }
@@ -17,7 +17,7 @@ trap cleanup EXIT
 start() {
   docker run --detach --name "$name" --init --memory=512m --memory-swap=512m --cpus=0.5 \
     --publish "127.0.0.1:$port:$port" --volume "$PWD:/app" --workdir /app \
-    --env WRANGLER_SEND_METRICS=false --env CI=true node:24-bookworm-slim \
+    --env WRANGLER_SEND_METRICS=false --env CI=true node:24-trixie-slim \
     ./node_modules/.bin/wrangler dev --local -c build/server/wrangler.json --persist-to .wrangler/state \
     --ip 0.0.0.0 --port "$port" --var E2E_EMAIL_SINK:1 --var SETUP_CODE:000000 \
     --var DISABLE_RATE_LIMIT:1 --var APP_BASE_URL:http://127.0.0.1:8789 >/dev/null
@@ -26,7 +26,8 @@ start() {
     if [[ "$(docker inspect --format '{{.State.Running}}' "$name")" != "true" ]]; then break; fi
     sleep 1
   done
-  docker logs --tail 40 "$name" >&2
+  docker logs "$name" 2>&1 | grep -Ei 'error|failed|exception|memory|workerd|killed|fatal|glibc|warning' | tail -80 >&2 || true
+  docker logs --tail 20 "$name" >&2
   echo 'The memory-limited local runtime could not start.' >&2
   exit 1
 }
