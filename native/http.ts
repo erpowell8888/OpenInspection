@@ -4,6 +4,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { openNativeEngine } from './engine';
 import { readFileSync } from 'node:fs';
 import { loginPage, dashboardPage, formErrorPage } from './workspace.mjs';
+import { editorLink, editorPage, editorErrorPage } from './editor-view.mjs';
 const css = readFileSync(new URL('./workspace.css', import.meta.url), 'utf8');
 const brandMark = readFileSync(new URL('./brand.svg', import.meta.url), 'utf8');
 
@@ -93,8 +94,9 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
             const raw = req.url ?? '';
             // Only the dashboard supports query parameters. Other paths remain exact.
             const dashboard = raw === '/' || raw.startsWith('/?');
+            const editorRoute = /^\/inspections\/([A-Za-z0-9_-]{1,64})\/edit(?:\?([^#]*))?$/.exec(raw);
             const path = dashboard ? '/' : raw;
-            const query = new URLSearchParams(dashboard ? raw.slice(2) : '');
+            const query = new URLSearchParams(dashboard ? raw.slice(2) : editorRoute?.[2]??'');
             if (req.headers.host !== url.host) throw new RequestError(400);
             if (req.method !== 'GET' && req.method !== 'POST') throw new RequestError(405);
             if (req.method === 'POST' && req.headers.origin !== origin) throw new RequestError(403);
@@ -125,13 +127,32 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
             }
             const current = await session(req);
             if (!current) {
-                if (req.method === 'GET' && path === '/') return redirect(res,'/login');
+                if (req.method === 'GET' && (path === '/'||editorRoute)) return redirect(res,'/login');
                 return json(res,401,{error:'Sign in required'});
             }
             if (req.method === 'POST' && path === '/logout') {
                 sessions.delete(cookie(req)); setCookie(res,'',0); return redirect(res,'/login');
             }
             const owner = current.owner;
+            if(editorRoute) {
+                const id=editorRoute[1]!;
+                const {EditorError}=await import('./findings');
+                let draft:Record<string,unknown>={};
+                try {
+                    if(req.method==='POST'){
+                        draft=await input(req);
+                        await owner.saveFinding(id,draft,async ()=> (await session(req))===current);
+                        return redirect(res,editorLink(id,String(draft.section),String(draft.item))+'&saved=1');
+                    }
+                    const editor=await owner.loadFindings(id);
+                    const sectionId=query.get('section')??'', itemId=query.get('item')??'';
+                    if((sectionId||itemId)&&!editor.sections.some(s=>s.id===sectionId&&s.items.some(i=>i.id===itemId))) throw new EditorError(404,'Checklist item not found');
+                    return send(res,200,editorPage(brand,editor,{sectionId,itemId,saved:query.get('saved')==='1'}));
+                } catch(error) {
+                    if(error instanceof EditorError) return send(res,error.status,editorErrorPage(brand,id,error.message,draft));
+                    throw error;
+                }
+            }
             if (req.method === 'GET' && path === '/') {
                 const [inspections,templates] = await Promise.all([owner.listStoredInspections(),owner.listTemplates()]);
                 const q=(query.get('q')??'').trim().slice(0,200);
