@@ -1,0 +1,59 @@
+// Internal native service composition. Not an HTTP API or session boundary.
+import { drizzle } from 'drizzle-orm/d1';
+import { eq } from 'drizzle-orm';
+import * as schema from '../server/lib/db/schema';
+import { createScopedDb } from '../server/lib/db/scoped';
+import { AuthService } from '../server/services/auth.service';
+import { TemplateService } from '../server/services/template.service';
+import { isAdminRole } from '../server/lib/auth/roles';
+import { CreateTemplateSchema } from '../server/lib/validations/template.schema';
+import { CreateInspectionSchema } from '../server/lib/validations/inspection.schema';
+import { openNativeDatabase } from './sqlite.mjs';
+
+export function openNativeEngine(file: string, migrationDir: string, tenantId: string) {
+    if (!tenantId) throw new Error('Trusted workspace configuration is required');
+    const native = openNativeDatabase(file, migrationDir);
+    // Only the adapter implements this narrow wire contract. Drizzle and the
+    // existing services are unchanged and do not use the cloud runtime.
+    const binding = native.binding as unknown as D1Database;
+    const db = drizzle(binding, { schema });
+    const auth = new AuthService(binding);
+    const templates = new TemplateService(binding);
+    const sdb = createScopedDb(db, tenantId);
+    return {
+        // Internal setup/testing access; never return this object to a client.
+        db,
+        close: native.close,
+        async authenticateOwner(email: string, password: string) {
+            const user = await auth.validateCredentials(email, password, tenantId);
+            const workspace = await db.select({ status: schema.tenants.status }).from(schema.tenants)
+                .where(eq(schema.tenants.id, tenantId)).get();
+            if (!workspace || workspace.status !== 'active' || user.tenantId !== tenantId || !isAdminRole(user.role)) {
+                throw new Error('Active owner or manager account required');
+            }
+            // The existing core service is loaded only for authenticated
+            // inspection work, not on database or login initialization.
+            const core = async () => {
+                const { InspectionCoreService } = await import('../server/services/inspection/inspection-core.service');
+                return new InspectionCoreService(binding, undefined, sdb);
+            };
+            return {
+                userId: user.id,
+                createTemplate: async (input: unknown) => {
+                    const parsed = CreateTemplateSchema.parse(input);
+                    return templates.createTemplate(tenantId, parsed.name, parsed.schema);
+                },
+                createInspection: async (input: unknown) => {
+                    const parsed = CreateInspectionSchema.parse(input);
+                    // This internal slice deliberately supports only the owner
+                    // assigning an inspection to themself, not arbitrary roster
+                    // selection before the full HTTP capability guards are ported.
+                    if (parsed.inspectorId && parsed.inspectorId !== user.id) throw new Error('Unsupported inspector assignment');
+                    return (await core()).createInspection(tenantId, { ...parsed, inspectorId: user.id });
+                },
+                findInspection: async (id: string) => (await core()).findInspectionById(tenantId, id),
+                listStoredInspections: () => sdb.list(schema.inspections),
+            };
+        },
+    };
+}
