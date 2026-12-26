@@ -38,7 +38,7 @@ async function main() {
         const port=Number(process.env.PORT??(origin.port||3000));
         if (origin.protocol==='http:' && (!['127.0.0.1','::1'].includes(host) || Number(origin.port||80)!==port)) throw new Error('HTTP preview must bind to the matching loopback port');
         if (!Number.isInteger(port)||port<1||port>65535) throw new Error('Invalid port');
-        const server=createNativeServer(engine,OI_NATIVE_ORIGIN);
+        const server=createNativeServer(engine,OI_NATIVE_ORIGIN,{brand:process.env.OI_NATIVE_BRAND_NAME});
         server.on('error',()=>{console.error('Native HTTP listener failed');engine.close();process.exitCode=1;});
         server.listen(port,host,()=>console.log('Native inspection HTTP server listening'));
         const stop=()=>server.close(()=>engine.close());
