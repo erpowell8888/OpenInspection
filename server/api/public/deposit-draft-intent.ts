@@ -36,6 +36,7 @@ import { getDrizzle } from '../../lib/route-helpers';
 import { checkRateLimit } from '../../lib/rate-limit';
 import { logger } from '../../lib/logger';
 import { tenants, tenantConfigs } from '../../lib/db/schema';
+import { isPricedBookingMode } from '../../services/booking/verified-booking-price';
 import { resolveBookingDepositCents } from '../../services/booking/deposit';
 import { DepositNotPayableError } from '../../lib/stripe-helpers';
 import { tenantStripeKeys } from '../../lib/integrations/stripe-keys';
@@ -87,6 +88,7 @@ app.openapi(depositDraftIntentRoute, async (c) => {
         .from(tenants).where(eq(tenants.slug, tenant)).get();
     if (!tenantRow) return c.json(notFound, 404);
     const tenantId = tenantRow.id;
+    if (isPricedBookingMode(c.env, c.var.profile, tenantId)) return c.json(notFound, 404);
 
     const serviceIds = services.map((s) => s.serviceId);
     const depositCents = await resolveBookingDepositCents(db, tenantId, serviceIds);
