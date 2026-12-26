@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import { request } from 'node:http';
 import { eq } from 'drizzle-orm';
+import { REPORT_STATUS } from '../server/lib/status/report-status';
 import * as schema from '../server/lib/db/schema';
 import { ROLE } from '../server/lib/auth/roles';
 import { hashPassword } from '../server/lib/password';
@@ -21,7 +22,7 @@ const email='owner@example.invalid';
 const password='Synthetic-'+crypto.randomUUID();
 const template={name:'Synthetic checklist',schema:{schemaVersion:2,sections:[{id:'s_general',title:'General',items:[{id:'roof',label:'Roof',type:'rich',ratingOptions:['Inspected','Repair'],tabs:{information:[],limitations:[],defects:[]}}]}]}};
 
-async function fixture(run: (ctx: { call: ReturnType<typeof client>; engine: ReturnType<typeof openNativeEngine>; advance: (ms:number)=>void })=>Promise<void>) {
+async function fixture(run: (ctx: { call: ReturnType<typeof client>; engine: ReturnType<typeof openNativeEngine>; advance: (ms:number)=>void; file:string })=>Promise<void>) {
     const dir=mkdtempSync(join(tmpdir(),'oi-http-'));
     const engine=openNativeEngine(join(dir,'native.sqlite'),migrations,'preview');
     let time=Date.now();
@@ -30,7 +31,7 @@ async function fixture(run: (ctx: { call: ReturnType<typeof client>; engine: Ret
         await bootstrapOwner(engine,'preview',email,password);
         await assert.rejects(bootstrapOwner(engine,'preview',email,password));
         server.listen(0,'127.0.0.1'); await once(server,'listening');
-        await run({call:client((server.address() as {port:number}).port),engine,advance:ms=>{time+=ms;}});
+        await run({call:client((server.address() as {port:number}).port),engine,advance:ms=>{time+=ms;},file:join(dir,'native.sqlite')});
     } finally {
         await new Promise<void>(resolve=>server.close(()=>resolve()));
         engine.close();rmSync(dir,{recursive:true,force:true});
@@ -142,4 +143,54 @@ test('branded workspace renders real template creation and filtered inspection l
     assert.match((await call('/?q=not-found',{cookie})).body,/No inspections match these filters/);
     assert.match((await call('/?q=%3Cscript%3E',{cookie})).body,/&lt;script&gt;/);
     assert.equal((await call('/?q=Sample')).location,'/login');
+}));
+
+test('native field editor saves canonical ratings, reusable and custom defects, protects stale forms and locked reports',()=>fixture(async({call,engine,file})=>{
+    const cookie=pair((await call('/login',{form:{email,password}})).cookie);
+    const draft={name:'Field checklist',schema:{schemaVersion:2,sections:[{id:'exterior',title:'Exterior',items:[
+        {id:'roof',label:'Roof covering',type:'rich',ratingOptions:['Inspected','Repair'],ratingCustom:{defectOptions:['Repair']},tabs:{information:[],limitations:[],defects:[{id:'flashing',title:'Flashing concern',category:'recommendation',location:'',comment:'Flashing requires further evaluation.',photos:[],default:false}]}},
+        {id:'gutters',label:'Gutters',type:'rich',ratingOptions:['Inspected','Repair'],ratingCustom:{defectOptions:['Repair']},tabs:{information:[],limitations:[],defects:[]}}
+    ]}]}};
+    const t=await call('/api/native/templates',{cookie,body:draft});
+    assert.equal(t.status,201,t.body);const templateId=JSON.parse(t.body).id;
+    const created=await call('/api/native/inspections',{cookie,body:{id:'field-job',propertyAddress:'100 Synthetic Avenue',clientName:'Synthetic Client',templateId,date:'2027-01-05T12:00:00Z'}});
+    assert.equal(created.status,201,created.body);
+    const path='/inspections/field-job/edit';
+    assert.equal((await call(path)).location,'/login');
+    assert.equal((await call('/inspections/not-here/edit',{cookie})).status,404);
+    const dashboard=await call('/',{cookie});assert.match(dashboard.body,/href="\/inspections\/field-job\/edit"/);
+    const first=await call(path,{cookie});assert.equal(first.status,200,first.body);
+    assert.match(first.body,/Roof covering/);assert.match(first.body,/Flashing concern/);assert.match(first.body,/value="Repair"/);
+    const version=(html:string)=>{const v=html.match(/name="version" value="([a-f0-9]{64})"/)?.[1];assert.ok(v);return v;};
+    const form={section:'exterior',item:'roof',version:version(first.body),rating:'Repair',notes:'Observed <script>synthetic</script> damage',c_0:'include',defectTitle:'Damaged flashing',defectComment:'Synthetic defect narrative',defectCategory:'recommendation',defectLocation:'North roof'};
+    assert.equal((await call(path,{cookie,form,origin:'https://untrusted.example.invalid'})).status,403);
+    assert.equal((await call(path,{cookie,form:{...form,rating:'Invented'}})).status,400);
+    assert.equal((await call(path,{cookie,form:{...form,item:'not-here'}})).status,404);
+    const saved=await call(path,{cookie,form});assert.equal(saved.status,303,saved.body);
+    const after=await call(saved.location,{cookie});assert.equal(after.status,200,after.body);
+    assert.match(after.body,/Finding saved/);assert.match(after.body,/Damaged flashing/);assert.match(after.body,/&lt;script&gt;synthetic/);assert.doesNotMatch(after.body,/<script>/);
+    assert.equal((await call(path,{cookie,form})).status,409);
+    const other=await call(path+'?section=exterior&item=gutters',{cookie});assert.equal(other.status,200,other.body);
+    assert.equal((await call(path,{cookie,form:{section:'exterior',item:'gutters',version:version(other.body),rating:'Inspected',notes:'Clear gutters'}})).status,303);
+    const row=(await engine.db.select().from(schema.inspectionResults))[0]!;
+    const data=row.data as Record<string,any>;
+    assert.equal(data['_default:exterior:roof'].rating,'Repair');
+    assert.equal(data['_default:exterior:roof'].tabs.defects[0].cannedId,'flashing');
+    assert.equal(data['_default:exterior:roof'].tabs.defects[0].included,true);
+    assert.equal(data['_default:exterior:roof'].customComments.defects.length,1);
+    assert.equal(data['_default:exterior:roof'].customComments.defects[0].comment,'Synthetic defect narrative');
+    assert.equal(data['_default:exterior:gutters'].notes,'Clear gutters');
+    const reopened=openNativeEngine(file,migrations,'preview');
+    try {const owner=await reopened.authenticateOwner(email,password);const editor=await owner.loadFindings('field-job');assert.equal(editor.sections[0]!.items[0]!.rating,'Repair');assert.equal(editor.sections[0]!.items[1]!.notes,'Clear gutters');} finally {reopened.close();}
+    // A different tenant cannot read this inspection, even knowing the id.
+    await engine.db.insert(schema.tenants).values({id:'other',slug:'other',status:'active',createdAt:new Date()});
+    await engine.db.insert(schema.users).values({id:'other-owner',tenantId:'other',email:'other@example.invalid',role:ROLE.OWNER,passwordHash:await hashPassword(password),createdAt:new Date()});
+    const foreign=openNativeEngine(file,migrations,'other');
+    try {const owner=await foreign.authenticateOwner('other@example.invalid',password);await assert.rejects(owner.loadFindings('field-job'));await assert.rejects(owner.saveFinding('field-job',form,async()=>true));}finally{foreign.close();}
+    await engine.db.update(schema.inspections).set({reportStatus:REPORT_STATUS.PUBLISHED}).where(eq(schema.inspections.id,'field-job'));
+    await engine.db.update(schema.reports).set({status:REPORT_STATUS.PUBLISHED,publishedAt:new Date()}).where(eq(schema.reports.inspectionId,'field-job'));
+    const locked=await call(path,{cookie});assert.equal(locked.status,200,locked.body);assert.match(locked.body,/read-only/);
+    assert.equal((await call(path,{cookie,form:{...form,version:version(after.body)}})).status,409);
+    const untouched=(await engine.db.select().from(schema.inspectionResults))[0]!;
+    assert.deepEqual(untouched.data,row.data);
 }));
