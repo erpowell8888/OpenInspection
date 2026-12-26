@@ -6,6 +6,8 @@ import { getCloudflareEnv } from '~/lib/load-context';
 import { resolveTenantBrand } from '~/lib/tenant-brand.server';
 import { EMPTY_BRAND } from '~/lib/brand';
 import { BookingShell, BookingErrorState } from '~/components/booking/BookingShell';
+import { PricedBookingPanel } from '~/components/booking/PricedBookingPanel';
+import { PublicAddressAutocomplete, type PublicAddressSuggestion } from '~/components/booking/PublicAddressAutocomplete';
 import type { CompanyProfile } from '~/components/booking/booking-constants';
 import { getDeploymentProfile } from '../../../server/lib/deployment-profile';
 import { calculatePricingPreview, projectPricingPreview, readPricingPreview, type PreviewResponse, type PublicPricingPreview } from '../../../server/lib/booking/booking-pricing-preview';
@@ -17,18 +19,39 @@ function configFor(context: Route.LoaderArgs['context'], tenant: string) {
   const env=getCloudflareEnv(context);
   return readPricingPreview(env.BOOKING_PRICING_PREVIEW_JSON,tenant,getDeploymentProfile(env).mode);
 }
+type BookingOptions = {tenant:string;timezone:string;services:Record<string,CompanyProfile['services'][number]>;referral:string|null;preselected:{id:string;name:string}|null};
 export async function loader({params,context,request}:Route.LoaderArgs) {
   const tenant=params.tenant??'';
   const config=configFor(context,tenant);
-  if(!config) return {profile:null,preview:null,brand:EMPTY_BRAND};
+  if(!config) return {profile:null,preview:null,brand:EMPTY_BRAND,booking:null};
   try {
     const [res,brand]=await Promise.all([createApi(context).bookings.book[':tenant'].$get({param:{tenant}}),resolveTenantBrand(context,tenant,request)]);
-    if(!res.ok) return {profile:null,preview:null,brand:EMPTY_BRAND};
+    if(!res.ok) return {profile:null,preview:null,brand:EMPTY_BRAND,booking:null};
     const body=await res.json();
-    if(!body.success) return {profile:null,preview:null,brand:EMPTY_BRAND};
+    if(!body.success) return {profile:null,preview:null,brand:EMPTY_BRAND,booking:null};
     const profile=body.data as CompanyProfile;
-    return {profile,preview:projectPricingPreview(config),brand};
-  } catch {return {profile:null,preview:null,brand:EMPTY_BRAND};}
+    let booking: BookingOptions|null=null;
+    const env=getCloudflareEnv(context);
+    if(env.BOOKING_PRICING_BOOKING_ENABLED==='1' && getDeploymentProfile(env).mode==='standalone') {
+      const services:BookingOptions['services']=Object.fromEntries(Object.entries(config.bookingServiceNames??{}).flatMap(([id,name])=>{
+        const matches=profile.services.filter(s=>s.name===name);
+        return matches.length===1&&matches[0]?[[id,matches[0]]]:[];
+      }));
+      const url=new URL(request.url);
+      const ref=url.searchParams.get('ref');
+      const inspectorSlug=url.searchParams.get('inspector');
+      let preselected:BookingOptions['preselected']=null;
+      if(inspectorSlug){
+        const legacy=await createApi(context).bookings.book[':tenant'][':slug'].$get({param:{tenant,slug:inspectorSlug}}).catch(()=>null);
+        if(legacy?.ok){
+          const data=(await legacy.json()).data;
+          if(data?.inspectorId) preselected={id:data.inspectorId,name:data.name??m.booking_inspector_default_name()};
+        }
+      }
+      booking={tenant,timezone:config.timezone,services,referral:ref&&/^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/.test(ref)?ref:null,preselected};
+    }
+    return {profile,preview:projectPricingPreview(config),brand,booking};
+  } catch {return {profile:null,preview:null,brand:EMPTY_BRAND,booking:null};}
 }
 export async function action({params,context,request}:Route.ActionArgs):Promise<PreviewResponse> {
   // A read-only estimate: no reservation, invoice, payment intent or notification is possible here.
@@ -51,7 +74,7 @@ const card='min-w-0 rounded-ih-card border border-ih-border bg-ih-bg-card p-4 sh
 function Description({text}:{text:string}) {
   return text ? <details className="mt-2 text-sm text-ih-fg-2"><summary className="cursor-pointer font-semibold text-ih-primary-text">{m.booking_pricing_details()}</summary><p className="mt-2 leading-relaxed">{text}</p></details> : null;
 }
-export function PricingPreviewForm({preview,currency}:{preview:PublicPricingPreview;currency:string}) {
+export function PricingPreviewForm({preview,currency,profile,booking}:{preview:PublicPricingPreview;currency:string;profile:CompanyProfile;booking:BookingOptions|null}) {
   const fetcher=useFetcher<PreviewResponse>();
   const {submit}=fetcher;
   const locale=useDisplayLocale();
@@ -64,6 +87,10 @@ export function PricingPreviewForm({preview,currency}:{preview:PublicPricingPrev
   const [discount,setDiscount]=useState(preview.discount.defaultSelected);
   const [addons,setAddons]=useState<string[]>([]);
   const [retry,setRetry]=useState(0);
+  const [address,setAddress]=useState('');
+  const [addressPick,setAddressPick]=useState<PublicAddressSuggestion|null>(null);
+  const [bookingPending,setBookingPending]=useState(false);
+  const [completed,setCompleted]=useState(false);
   const unitVisible=preview.unitServiceIds.includes(serviceId);
   const quantityVisible=addons.includes(preview.quantityAddonId);
   const waiverVisible=preview.waiverEnabled&&addons.includes(preview.waiverAddonId);
@@ -81,7 +108,9 @@ export function PricingPreviewForm({preview,currency}:{preview:PublicPricingPrev
   const money=(n:number)=>formatCurrency(n,{locale,currency});
   return <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-3 lg:gap-6">
     <main className={`${card} space-y-6 lg:col-span-2`}>
-      <div><h1 className="text-2xl font-bold text-ih-fg-1">{m.booking_pricing_heading()}</h1><p className="mt-2 text-sm text-ih-fg-2">{m.booking_pricing_preview_notice()}</p></div>
+      <div><h1 className="text-2xl font-bold text-ih-fg-1">{m.booking_pricing_heading()}</h1><p className="mt-2 text-sm text-ih-fg-2">{booking?m.booking_pricing_booking_notice():m.booking_pricing_preview_notice()}</p></div>
+      <fieldset disabled={bookingPending||completed} className={completed?'hidden':'space-y-6'}>
+        {booking&&<div><label htmlFor="priced-property-address" className="text-sm font-semibold">{m.booking_field_address_label()}</label><PublicAddressAutocomplete id="priced-property-address" value={address} onValueChange={setAddress} onSelect={setAddressPick} placeholder={m.booking_step_property_address_placeholder()}/></div>}
       <fieldset className="space-y-3"><legend className="mb-2 text-lg font-semibold">{m.booking_pricing_primary()}</legend>
         {preview.primary.map(s=><div key={s.id} className="rounded-md border border-ih-border p-3"><label className="flex items-start gap-3"><input className="mt-1 h-5 w-5 shrink-0" type="radio" name="primary" checked={serviceId===s.id} onChange={()=>setServiceId(s.id)}/><span className="min-w-0 flex-1 font-semibold">{s.name}</span><span className="shrink-0 text-sm">{s.priceCents===null?m.booking_pricing_custom():s.priceCents===0?m.booking_pricing_select_addons():m.booking_pricing_from({amount:money(s.priceCents)})}</span></label><Description text={s.description}/></div>)}
       </fieldset>
@@ -98,6 +127,8 @@ export function PricingPreviewForm({preview,currency}:{preview:PublicPricingPrev
         {waiverVisible&&<label className="flex items-center gap-3 text-sm"><input type="checkbox" checked={waiver} onChange={e=>setWaiver(e.target.checked)}/>{m.booking_pricing_waiver()}</label>}
         {discountVisible&&<label className="flex items-center gap-3 rounded-md border border-ih-border bg-ih-bg-muted p-3 text-sm font-semibold"><input type="checkbox" checked={discount} onChange={e=>setDiscount(e.target.checked)}/>{preview.discount.label}</label>}
       </fieldset>
+      </fieldset>
+      {booking&&<PricedBookingPanel profile={profile} tenant={booking.tenant} timezone={booking.timezone} service={Object.hasOwn(booking.services,serviceId)?booking.services[serviceId]??null:null} address={address} addressPick={addressPick} quote={quote} inputKey={key} referral={booking.referral} preselected={booking.preselected} onPending={setBookingPending} onComplete={()=>setCompleted(true)} onRecalculate={()=>setRetry(n=>n+1)}/>}
     </main>
     <aside aria-label={m.booking_confirm_row_total()} className={`${card} space-y-4 lg:sticky lg:top-6`}>
       <h2 className="text-lg font-semibold">{m.booking_confirm_row_total()}</h2>
@@ -108,7 +139,7 @@ export function PricingPreviewForm({preview,currency}:{preview:PublicPricingPrev
   </div>;
 }
 export default function BookingEstimatePage(){
-  const {profile,preview,brand}=useLoaderData<typeof loader>();
+  const {profile,preview,brand,booking}=useLoaderData<typeof loader>();
   if(!profile||!preview) return <BookingErrorState error={m.booking_pricing_unavailable()}/>;
-  return <BookingShell profile={profile} brand={brand} privacyUrl={brand.privacyUrl} termsUrl={brand.termsUrl}><PricingPreviewForm preview={preview} currency={profile.currency??'USD'}/></BookingShell>;
+  return <BookingShell profile={profile} brand={brand} privacyUrl={brand.privacyUrl} termsUrl={brand.termsUrl}><PricingPreviewForm preview={preview} currency={profile.currency??'USD'} profile={profile} booking={booking}/></BookingShell>;
 }
