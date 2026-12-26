@@ -10,6 +10,19 @@ The dedicated GitHub Actions job installs and builds the actual application, ini
 
 The follow-up probe uses the prebuilt Worker, skips redundant Wrangler bundling, caps the Node wrapper's old-space heap at 192 MiB, and limits glibc allocator arenas. It records whole-container peak memory and process RSS at startup and after authenticated writes. The heap cap is not a cap on the whole process or on workerd. The fresh test initializes and writes under 512 MiB. If that fails, a diagnostic control uses 2 GiB **on the GitHub runner only** for initial synthetic setup, followed by a fresh container limited to 512 MiB for reading the saved inspection and creating a second one. The fresh and control runs use independent copies of the migrated local database. A control pass does not make failure of fresh setup a pass, and neither case certifies production.
 
+### Hosted smoke-test diagnostic
+
+The optional separate hosted service is **not an inspection application**. Its build prepares a synthetic database, initializes a test-only workspace on loopback and writes a fake inspection. At instance startup, the real compiled Worker runs locally on `127.0.0.1:8789`, logs in, reads the prior synthetic inspection, creates a second one, and checks both are present. The public port is opened only after the simulator stops; it serves a read-only JSON summary at `/` and `/healthz`, returning 404 for all other routes. No production data, integrations, credentials, notifications, or booking traffic belong in this service.
+
+Commands for an isolated disposable web service (Node 24, free plan, no attached disk):
+
+- Environment: `RENDER_SMOKE_ONLY=1` and `WRANGLER_SEND_METRICS=false`.
+- Build: `npm ci --include=dev --prefer-offline --no-audit --no-fund && node scripts/gen-e2e-dev-vars.mjs && npm run build && npm run db:migrate && bash scripts/render-host-smoke.sh seed`
+- Start: `bash scripts/render-host-smoke.sh restart`
+- Health check: `/healthz`.
+
+The build artifact may contain only throwaway credentials and generated test state. The runtime filesystem can be discarded at any time. The test reports cgroup peak usage if available; a successful health response proves the startup checks completed, not that a production app can safely run within a particular memory limit. A developer client also runs on the constrained machine during the test, unlike the external client in the Docker experiment. No photo or PDF workload is covered.
+
 ## Production migration gates
 
 | Subsystem | Existing native contract | Required for a non-Worker production host |
