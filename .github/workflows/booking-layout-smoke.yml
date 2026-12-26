@@ -1,7 +1,7 @@
 name: Booking layout smoke
 on:
   push:
-    branches: ['feature/booking-layout', 'feature/configurable-booking-pricing', 'feature/server-priced-booking-preview', 'feature/native-priced-booking']
+    branches: ['feature/booking-layout', 'feature/configurable-booking-pricing', 'feature/server-priced-booking-preview', 'feature/native-priced-booking', 'feature/customer-priced-booking']
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,7 +32,7 @@ jobs:
           node --input-type=module <<'NODE'
           import fs from 'node:fs';
           const fixture=JSON.parse(fs.readFileSync('tests/fixtures/booking-pricing-preview.json','utf8'));
-          if (process.env.GITHUB_REF_NAME === 'feature/native-priced-booking') {
+          if (['feature/native-priced-booking','feature/customer-priced-booking'].includes(process.env.GITHUB_REF_NAME)) {
             fixture.bookingServiceNames={base:'Pricing fixture home inspection'};
             fs.appendFileSync('.dev.vars', '\nBOOKING_PRICING_BOOKING_ENABLED=1\n');
           }
@@ -40,7 +40,7 @@ jobs:
           NODE
       - run: npx playwright install --with-deps chromium
       - name: Verify booking interface against real standalone worker
-        run: npx playwright test --project=browser --workers=1 --retries=0 --grep 'SETUP:|UI-12b:|UI-12c:|UI-12d:'
+        run: npx playwright test --project=browser --workers=1 --retries=0 --grep 'SETUP:|UI-12b:|UI-12c:|UI-12d:|UI-12e:'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
