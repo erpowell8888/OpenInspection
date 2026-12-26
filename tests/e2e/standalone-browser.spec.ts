@@ -175,6 +175,43 @@ test.describe.serial('Standalone Browser Tests', () => {
         expect(pageText).not.toContain('Legal Name');
     });
 
+    test('UI-12b: open booking shows a responsive live estimate and current stage', async ({ page, request }, testInfo) => {
+        const headers = { Authorization: `Bearer ${inspectorToken}` };
+        const before = await request.get(`${BASE_URL}/api/availability`, { headers });
+        expect(before.ok()).toBeTruthy();
+        const previous = await before.json();
+        const slots = (previous.availability ?? previous.data?.availability ?? []).map(
+            ({ dayOfWeek, startTime, endTime }: { dayOfWeek: number; startTime: string; endTime: string }) => ({ dayOfWeek, startTime, endTime }),
+        );
+        const update = await request.put(`${BASE_URL}/api/availability`, {
+            headers, data: { slots: [{ dayOfWeek: 1, startTime: '09:00', endTime: '17:00' }] },
+        });
+        expect(update.ok()).toBeTruthy();
+        try {
+            await page.setViewportSize({ width: 1280, height: 900 });
+            await page.goto(`${BASE_URL}/book/${TENANT_SLUG}`, { timeout: NAV_TIMEOUT, waitUntil: 'networkidle' });
+            const estimate = page.getByRole('complementary', { name: 'Total' });
+            await expect(estimate).toBeVisible();
+            await expect(estimate.getByRole('status')).toHaveText('—');
+            await expect(page.locator('li[aria-current="step"]')).toHaveCount(1);
+            const wide = await estimate.boundingBox();
+            expect(wide?.x).toBeGreaterThan(800);
+            await page.screenshot({ path: testInfo.outputPath('booking-desktop.png'), fullPage: true });
+            await page.setViewportSize({ width: 390, height: 844 });
+            await expect(estimate).toBeVisible();
+            await expect(page.locator('li[aria-current="step"]')).toBeVisible();
+            expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+            await page.screenshot({ path: testInfo.outputPath('booking-mobile.png'), fullPage: true });
+            await page.evaluate(() => document.documentElement.setAttribute('data-color-scheme', 'dark'));
+            await expect(estimate).toBeVisible();
+            expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+            await page.screenshot({ path: testInfo.outputPath('booking-mobile-dark.png'), fullPage: true });
+        } finally {
+            const restored = await request.put(`${BASE_URL}/api/availability`, { headers, data: { slots } });
+            expect(restored.ok()).toBeTruthy();
+        }
+    });
+
     // ── Inspection Edit Page ──────────────────────────────────────────────────
 
     test('UI-13: Inspection edit page loads the RR editor', async ({ page }) => {
