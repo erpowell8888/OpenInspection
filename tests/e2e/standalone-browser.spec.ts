@@ -254,6 +254,60 @@ test.describe.serial('Standalone Browser Tests', () => {
         await expect(page.getByText('This estimate preview is not available.')).toBeVisible();
     });
 
+    test('UI-12d: confirmed estimate produces one native inspection and the correct invoice', async ({ request }) => {
+        const headers = { Authorization: `Bearer ${inspectorToken}` };
+        const ownerHeaders = { Authorization: `Bearer ${adminToken}` };
+        const branding = await apiPost(request, '/api/admin/branding', adminToken, { defaultTimezone: 'America/Chicago' });
+        expect(branding.ok(), await branding.text()).toBeTruthy();
+        const hours = await request.put(`${BASE_URL}/api/availability`, {
+            headers, data: { slots: Array.from({length:7}, (_,dayOfWeek)=>({dayOfWeek,startTime:'09:00',endTime:'17:00'})) },
+        });
+        expect(hours.ok(), await hours.text()).toBeTruthy();
+        const service = await apiPost(request, '/api/services', adminToken, {
+            name: 'Pricing fixture home inspection', price: 10000, durationMinutes: 240,
+            templateId: createdTemplateId, depositPolicy: {type:'none'},
+        });
+        expect(service.status(), await service.text()).toBe(201);
+        const nativeId = (await service.json()).data.id;
+        const day = new Date(Date.now() + 12 * 86400000).toISOString().slice(0,10);
+        const body = { tenant:TENANT_SLUG, address:'100 Test Avenue, Example City', clientName:'Pricing Test Client',
+            clientEmail:'pricing-test@example.invalid', date:day, timeSlot:'custom', customTime:'09:00' };
+        const inputs = {serviceId:'base',sqft:2001,year:1990,units:2,quantity:1,waiver:false,discount:true,addonIds:['sample']};
+        const submit = (payload: Record<string,unknown>) => request.post(`${BASE_URL}/api/public/book`, {data:payload});
+        expect((await submit(body)).status()).toBe(400);
+        const stale = await submit({...body,pricingPreview:{inputs,expectedTotalCents:1}});
+        expect(stale.status(),await stale.text()).toBe(409);
+        const custom = await submit({...body,pricingPreview:{inputs:{...inputs,serviceId:'custom'},expectedTotalCents:0}});
+        expect(custom.status(),await custom.text()).toBe(400);
+        const mismatch = await submit({...body,services:[{serviceId:'not-the-mapped-service'}],pricingPreview:{inputs,expectedTotalCents:40500}});
+        expect(mismatch.status(),await mismatch.text()).toBe(400);
+        const booked = await submit({...body,services:[{serviceId:nativeId}],pricingPreview:{inputs,expectedTotalCents:40500}});
+        expect(booked.status(),await booked.text()).toBe(200);
+        const result = (await booked.json()).data;
+        expect(result.inspectionIds).toEqual([result.inspectionId]);
+        expect(result.depositRequiredCents).toBe(0);
+        const detail = await request.get(`${BASE_URL}/api/inspection-requests/${result.requestId}`,{headers:ownerHeaders});
+        expect(detail.ok(),await detail.text()).toBeTruthy();
+        const record = (await detail.json()).data.request;
+        expect(record.inspections).toHaveLength(1);
+        expect(record.inspections[0]).toMatchObject({id:result.inspectionId,price:40500,templateId:createdTemplateId});
+        expect(record.notes).toContain('Sample test: 90.00');
+        expect(record.notes).toContain('Total: 405.00');
+        const duplicate = await submit({...body,pricingPreview:{inputs,expectedTotalCents:40500}});
+        expect(duplicate.status(),await duplicate.text()).toBe(409);
+
+        // The normal owner payment-request route derives the amount from the
+        // persisted native inspection. This CI worker sinks all email to KV.
+        const invoice = await apiPost(request,'/api/invoices/request-payment',adminToken,{inspectionId:result.inspectionId});
+        expect(invoice.ok(),await invoice.text()).toBeTruthy();
+        expect((await invoice.json()).amountCents).toBe(40500);
+        const list = await request.get(`${BASE_URL}/api/invoices`,{headers:ownerHeaders});
+        expect(list.ok(),await list.text()).toBeTruthy();
+        const matches = (await list.json()).data.filter((row:{inspectionId:string})=>row.inspectionId===result.inspectionId);
+        expect(matches).toHaveLength(1);
+        expect(matches[0]).toMatchObject({amountCents:40500,currency:'USD'});
+    });
+
     // ── Inspection Edit Page ──────────────────────────────────────────────────
 
     test('UI-13: Inspection edit page loads the RR editor', async ({ page }) => {
