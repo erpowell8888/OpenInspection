@@ -1,0 +1,24 @@
+name: Render portability probe
+on:
+  push:
+    branches: ['feature/render-portability']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  runtime-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - run: node scripts/gen-e2e-dev-vars.mjs
+      - run: npm run build
+      - run: npm run db:migrate
+      - run: bash scripts/check-render-runtime.sh
