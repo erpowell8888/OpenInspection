@@ -112,3 +112,22 @@ The existing Worker deployment is not changed. This is a new deployment
 target under development, not a public service nor a production configuration.
 The OpenInspection AGPL license remains in force; keep corresponding source
 available as required and do not commit business credentials or customer data.
+
+## Native field editor milestone
+
+Open a property from the saved inspections list. The editor uses the
+inspection's frozen template, the canonical rating resolver and the existing
+primary-report results writer. It supports rich-item ratings, notes, template
+canned information/limitation/defect inclusion, and adding custom categorized
+defects with location. Each item saves explicitly, then reloads from SQLite.
+The native process serializes writes and checks an item version before saving;
+stale submissions return a conflict with the submitted free text available to
+copy. This is a single-process, single-owner preview, not a multi-instance
+or offline editor. No browser drafts or automatic syncing are implemented.
+
+Non-rich fields, legacy unkeyed results, published or previously published
+reports, and documents with collaborative state are not editable through this
+slice. Photos, full template authoring, editing existing custom defects,
+multi-unit/ancillary reports, report publishing and offline field use remain
+future milestones. Do not point the preview at the same database as another
+writer or a live deployment. No schema migrations or Worker routes changed.
