@@ -1,5 +1,7 @@
 // Native single-owner field editing, reusing the canonical snapshot and result writer.
 import { createHash } from 'node:crypto';
+import { photoKeyPattern } from './photos';
+import type { MediaEntry } from '@core/field-ui/shared/inspection-item-state';
 import { and, eq, isNotNull } from 'drizzle-orm';
 import type { DrizzleDB } from '../server/lib/db/scoped';
 import * as schema from '../server/lib/db/schema';
@@ -70,9 +72,11 @@ export function createFindingEditor(db:DrizzleDB,binding:D1Database,tenantId:str
                 });
             });
             const custom=object(current.customComments).defects;
+            const photoEntries=Array.isArray(current.photos)?current.photos as MediaEntry[]:[];
+            const photos=photoEntries.flatMap(p=>{const match=typeof p?.key==='string'?photoKeyPattern.exec(p.key):null;return match&&p.mediaType!=='video'?[{id:match[1]!,caption:typeof p.caption==='string'?p.caption:''}]:[];});
             return {id:item.id,key,label:item.label,type:item.type,description:item.description,rating,notes:typeof current.notes==='string'?current.notes:'',
                 levels:levels.map(l=>({id:l.id,label:l.label??l.id})),comments,
-                custom:Array.isArray(custom)?custom:[],editable:!locked&&!legacy&&item.type==='rich',
+                custom:Array.isArray(custom)?custom:[],photos,editable:!locked&&!legacy&&item.type==='rich',
                 version:hash([report.id,snapshot,item.id,current]),current};
         })}));
         return {inspection,report,locked,sections};
@@ -117,5 +121,43 @@ export function createFindingEditor(db:DrizzleDB,binding:D1Database,tenantId:str
         queue=pending.catch(()=>{});
         return pending;
     }
-    return {load,save};
+    function changePhoto(id:string,input:Entry,userId:string,authorize:()=>Promise<boolean>,write?:()=>Promise<string>) {
+        const pending=queue.then(async()=>{
+            if(!await authorize())throw new EditorError(401,'Sign in required');
+            const editor=await load(id);
+            const section=editor.sections.find(s=>s.id===input.section);
+            const item=section?.items.find(i=>i.id===input.item);
+            if(!item)throw new EditorError(404,'Checklist item not found');
+            if(!item.editable)throw new EditorError(409,'This item is read-only');
+            if(item.version!==input.version)throw new EditorError(409,'This finding changed. Reload it before changing photos.');
+            const caption=input.caption??'';
+            if(typeof caption!=='string'||caption.length>200)throw new EditorError(400,'Caption must be at most 200 characters');
+            const photos=Array.isArray(item.current.photos)?[...item.current.photos] as MediaEntry[]:[];
+            if(write) {
+                if(photos.length>=30)throw new EditorError(409,'This finding already has 30 photos');
+                const key=await write();
+                if(!photoKeyPattern.test(key))throw new EditorError(500,'Invalid storage response');
+                photos.push({key,mediaType:'photo',caption:caption.trim()});
+            } else {
+                if(typeof input.photoId!=='string'||!['caption','remove'].includes(String(input.operation)))throw new EditorError(400,'Invalid photo action');
+                const key='native-photo/'+input.photoId+'.jpg';
+                const index=photos.findIndex(p=>p.key===key&&p.mediaType!=='video'&&photoKeyPattern.test(key));
+                if(index<0)throw new EditorError(404,'Photo not found');
+                if(input.operation==='remove')photos.splice(index,1);
+                else photos[index]={...photos[index],caption:caption.trim()};
+            }
+            // Keep all other finding fields and original media keys. If the
+            // database write fails, the new unreferenced file is private; do
+            // not delete it on an ambiguous write outcome.
+            await writer.updateResults(id,tenantId,{[item.key]:{...item.current,photos,_lastWriter:userId,_lastWriteAt:Math.floor(Date.now()/1000)}});
+        });
+        queue=pending.catch(()=>{});
+        return pending;
+    }
+    async function findPhoto(id:string,photoId:string) {
+        const editor=await load(id);
+        if(!editor.sections.some(s=>s.items.some(i=>i.photos.some(p=>p.id===photoId))))throw new EditorError(404,'Photo not found');
+        return 'native-photo/'+photoId+'.jpg';
+    }
+    return {load,save,changePhoto,findPhoto};
 }
