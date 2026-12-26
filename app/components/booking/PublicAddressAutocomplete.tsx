@@ -86,12 +86,12 @@ export function PublicAddressAutocomplete({
     onSelect(null);
     setActive(-1);
     if (debounceRef.current) clearTimeout(debounceRef.current);
+    const seq = ++seqRef.current;
     if (next.trim().length < 3) {
       setSuggestions([]);
       setOpen(false);
       return;
     }
-    const seq = ++seqRef.current;
     debounceRef.current = setTimeout(async () => {
       try {
         const res = await fetch(`/api/public/geocode?q=${encodeURIComponent(next.trim())}`);
@@ -107,6 +107,8 @@ export function PublicAddressAutocomplete({
   }
 
   function choose(s: PublicAddressSuggestion) {
+    ++seqRef.current;
+    if (debounceRef.current) clearTimeout(debounceRef.current);
     onValueChange(s.label);
     onSelect(s);
     setOpen(false);
