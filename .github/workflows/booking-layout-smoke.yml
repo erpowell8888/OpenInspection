@@ -1,7 +1,7 @@
 name: Booking layout smoke
 on:
   push:
-    branches: ['feature/booking-layout', 'feature/configurable-booking-pricing']
+    branches: ['feature/booking-layout', 'feature/configurable-booking-pricing', 'feature/server-priced-booking-preview']
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,11 +25,18 @@ jobs:
       - run: npm run gate -- ds
       - run: npm run i18n:compile:cached
       - run: npx vitest run --config vitest.config.ts app/components/booking/BookingEstimate.test.tsx
-      - run: npx vitest run --config vitest.api.config.ts tests/unit/bookings/booking-pricing.spec.ts
+      - run: npx vitest run --config vitest.api.config.ts tests/unit/bookings/booking-pricing.spec.ts tests/unit/bookings/booking-pricing-preview.spec.ts
       - run: node scripts/gen-e2e-dev-vars.mjs
+      - name: Configure synthetic price preview
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const fixture=JSON.parse(fs.readFileSync('tests/fixtures/booking-pricing-preview.json','utf8'));
+          fs.appendFileSync('.dev.vars',"\nBOOKING_PRICING_PREVIEW_JSON='"+JSON.stringify(fixture)+"'\n");
+          NODE
       - run: npx playwright install --with-deps chromium
       - name: Verify booking interface against real standalone worker
-        run: npx playwright test --project=browser --workers=1 --retries=0 --grep 'SETUP:|UI-12b:'
+        run: npx playwright test --project=browser --workers=1 --retries=0 --grep 'SETUP:|UI-12b:|UI-12c:'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
