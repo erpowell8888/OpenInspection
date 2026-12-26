@@ -1,4 +1,5 @@
 import { z } from '@hono/zod-openapi';
+import { pricingPreviewInputSchema } from '../booking/booking-pricing-preview';
 import { TimeOffConflictSchema } from './calendar-blocks.schema';
 import { createApiResponseSchema } from './shared.schema';
 
@@ -105,6 +106,12 @@ export const PublicBookingSchema = z.object({
     services: z.array(z.object({
         serviceId: z.string().min(1).max(100).openapi({ example: '550e8400-e29b-41d4-a716-446655440000' }).describe('Id of a service offered by this company; each service creates its own inspection, and a service with no template is refused'),
     })).min(1).max(10).optional().openapi({ description: 'Optional list of services to book in one visit (1-10)' }),
+    // Optional standalone priced booking: the client asserts the displayed total,
+    // but the backend calculates it again from the operator's pricing policy.
+    pricingPreview: z.object({
+        inputs: pricingPreviewInputSchema,
+        expectedTotalCents: z.number().int().min(0).max(2147483647),
+    }).strict().optional(),
     // UC-A-1 — agent referral attribution. The `?ref=<agentSlug>` query param
     // on /book/<inspectorSlug> flows through the form as a hidden field. Server
     // resolves the slug to a global agent user, finds their active link to
