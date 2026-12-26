@@ -57,6 +57,7 @@ export function openNativeEngine(file: string, migrationDir: string, tenantId: s
                         && current.status === 'active' && current.passwordHash === user.passwordHash
                         && (!marker || authenticatedAt > marker.invalidatedAt);
                 },
+                loadReport: async (id:string) => (await findings()).loadReport(id),
                 loadFindings: async (id:string) => (await findings()).load(id),
                 async saveFinding(id:string,input:Record<string,unknown>,authorize:()=>Promise<boolean>) {return (await findings()).save(id,input,user.id,authorize);},
                 async changePhoto(id:string,input:Record<string,unknown>,authorize:()=>Promise<boolean>,write?:()=>Promise<string>){return (await findings()).changePhoto(id,input,user.id,authorize,write);},
