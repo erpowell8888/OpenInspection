@@ -228,11 +228,15 @@ test('private photo upload, captions, resizing, metadata removal, scope, stale e
     assert.equal((await call(base+'/edit',{cookie,form:{...fields,photoId,operation:'caption'}})).status,409);
     const caption=await call(base+'/edit',{cookie,form:{...fields,version:version(after.body),caption:'Updated caption',photoId,operation:'caption'}});assert.equal(caption.status,303,caption.body);
     const updated=await call(caption.location,{cookie});assert.match(updated.body,/Updated caption/);
-    const note=await call(edit,{cookie,form:{section:fields.section,item:fields.item,version:version(updated.body),rating:'Inspected',notes:'Saved after photo'}});assert.equal(note.status,303,note.body);
+    const note=await call(edit,{cookie,form:{section:fields.section,item:fields.item,version:version(updated.body),rating:'',notes:'Saved after photo'}});assert.equal(note.status,303,note.body);
     const current=await call(edit,{cookie});assert.match(current.body,/Saved after photo/);assert.match(current.body,/Updated caption/);
     const reopened=openNativeEngine(file,migrations,'preview');
     try{const owner=await reopened.authenticateOwner(email,password);assert.equal(await owner.findPhoto('photo-job',photoId),'native-photo/'+photoId+'.jpg');}finally{reopened.close();}
     const removed=await call(base+'/edit',{cookie,form:{...fields,version:version(current.body),photoId,operation:'remove'}});assert.equal(removed.status,303,removed.body);
     assert.equal((await call(url,{cookie})).status,404);
     assert.ok(existsSync(join(file+'.photos',photoId+'.jpg')));
+    await engine.db.update(schema.inspections).set({reportStatus:REPORT_STATUS.PUBLISHED}).where(eq(schema.inspections.id,'photo-job'));
+    await engine.db.update(schema.reports).set({status:REPORT_STATUS.PUBLISHED,publishedAt:new Date()}).where(eq(schema.reports.inspectionId,'photo-job'));
+    const locked=await call(edit,{cookie});assert.doesNotMatch(locked.body,/capture="environment"/);
+    assert.equal((await call(base,{cookie,multipart:{fields:{...fields,version:version(current.body)},bytes}})).status,409);
 }));
