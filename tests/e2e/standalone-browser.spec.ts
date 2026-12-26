@@ -198,7 +198,7 @@ test.describe.serial('Standalone Browser Tests', () => {
             const profileData = (await profile.json()).data;
             expect(profileData.bookingOpen, profileData.bookingClosedReason ?? 'booking open').toBe(true);
             await page.setViewportSize({ width: 1280, height: 900 });
-            await page.goto(`${BASE_URL}/book/${TENANT_SLUG}`, { timeout: NAV_TIMEOUT, waitUntil: 'networkidle' });
+            await page.goto(`${BASE_URL}/book/${TENANT_SLUG}`, { timeout: NAV_TIMEOUT, waitUntil: 'domcontentloaded' });
             const estimate = page.getByRole('complementary', { name: 'Total' });
             await expect(estimate).toBeVisible();
             await expect(estimate.getByRole('status')).toHaveText('—');
@@ -318,7 +318,7 @@ test.describe.serial('Standalone Browser Tests', () => {
         const writes: string[]=[];
         page.on('request',r=>{if(r.method()==='POST'&&r.url().endsWith('/api/public/book')) writes.push(r.postData()??'');});
         await page.setViewportSize({width:1280,height:900});
-        await page.goto(`${BASE_URL}/book/${TENANT_SLUG}`,{timeout:NAV_TIMEOUT,waitUntil:'networkidle'});
+        await page.goto(`${BASE_URL}/book/${TENANT_SLUG}`,{timeout:NAV_TIMEOUT,waitUntil:'domcontentloaded'});
         await expect(page).toHaveURL(/\/estimate$/);
         const submit=page.getByRole('button',{name:'Request Inspection',exact:true});
         await expect(submit).toBeDisabled();
