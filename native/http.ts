@@ -131,7 +131,7 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
                 const [inspections,templates] = await Promise.all([owner.listStoredInspections(),owner.listTemplates()]);
                 const rows=inspections.map(row=>'<tr><td>'+escape(row.propertyAddress)+'</td><td>'+escape(row.date)+'</td><td>'+escape(row.status)+'</td></tr>').join('');
                 const choices=templates.map(row=>'<option value="'+escape(row.id)+'">'+escape(row.name)+'</option>').join('');
-                const form=choices?'<form action="/inspections" method="post"><input type="hidden" name="id" value="'+randomUUID()+'"><label>Property address<input name="propertyAddress" minlength="5" required></label><label>Client name<input name="clientName" required></label><label>Client email (optional)<input name="clientEmail" type="email"></label><label>Inspection date<input name="date" type="date" required></label><label>Template<select name="templateId" required>'+choices+'</select></label><button>Create inspection</button></form>':'<p>No inspection templates yet. Import or configure a template before creating an inspection.</p>';
+                const form=choices?'<form action="/inspections" method="post"><input type="hidden" name="id" value="'+randomUUID()+'"><label>Property address<input name="propertyAddress" minlength="5" required></label><label>Client name<input name="clientName" required></label><label>Client email (optional)<input name="clientEmail" type="email"></label><label>Inspection date (no time slot reserved)<input name="date" type="date" required></label><label>Template<select name="templateId" required>'+choices+'</select></label><button>Create inspection</button></form>':'<p>No inspection templates yet. Import or configure a template before creating an inspection.</p>';
                 return send(res,200,page('Inspection workspace','<header><h1>Inspections</h1><form method="post" action="/logout"><button>Sign out</button></form></header><section><h2>New inspection</h2>'+form+'</section><section><h2>Saved inspections</h2>'+(rows?'<table><thead><tr><th>Property</th><th>Date</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table>':'<p>No inspections yet.</p>')+'</section>'));
             }
             if (req.method === 'GET' && path === '/api/native/inspections') return json(res,200,(await owner.listStoredInspections()).map(summary));
@@ -143,6 +143,8 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
             }
             if (req.method === 'POST' && (path === '/inspections' || path === '/api/native/inspections')) {
                 const data=inspectInput(await input(req));
+                // Calendar date only in the preview form; no appointment time is reserved.
+                if (path === '/inspections' && typeof data.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.date)) data.date += 'T12:00:00Z';
                 try {
                     const result=await owner.createInspection(data);
                     return path === '/inspections' ? redirect(res,'/') : json(res,201,summary(result));
