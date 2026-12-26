@@ -1,7 +1,7 @@
 name: Render portability probe
 on:
   push:
-    branches: ['feature/render-portability']
+    branches: ['feature/render-memory-profile']
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,4 +21,9 @@ jobs:
       - run: node scripts/gen-e2e-dev-vars.mjs
       - run: npm run build
       - run: npm run db:migrate
-      - run: bash scripts/check-render-runtime.sh
+      - name: Fresh setup and restart (512 MiB)
+        id: fresh
+        run: bash scripts/check-render-runtime.sh fresh
+      - name: Diagnose pre-initialized runtime (512 MiB)
+        if: failure() && steps.fresh.outcome == 'failure'
+        run: bash scripts/check-render-runtime.sh steady
