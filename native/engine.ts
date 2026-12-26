@@ -59,6 +59,8 @@ export function openNativeEngine(file: string, migrationDir: string, tenantId: s
                 },
                 loadFindings: async (id:string) => (await findings()).load(id),
                 async saveFinding(id:string,input:Record<string,unknown>,authorize:()=>Promise<boolean>) {return (await findings()).save(id,input,user.id,authorize);},
+                async changePhoto(id:string,input:Record<string,unknown>,authorize:()=>Promise<boolean>,write?:()=>Promise<string>){return (await findings()).changePhoto(id,input,user.id,authorize,write);},
+                async findPhoto(id:string,photoId:string){return (await findings()).findPhoto(id,photoId);},
                 listTemplates: () => sdb.list(schema.templates),
                 createTemplate: async (input: unknown) => {
                     const parsed = CreateTemplateSchema.parse(input);
