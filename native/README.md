@@ -68,8 +68,12 @@ Remove the bootstrap password from the environment, then start:
 node --import tsx native/start.ts serve
 ```
 
-Open the configured origin. The minimal preview provides owner sign-in,
-sign-out, a list of saved inspections and a create form when templates exist.
+Open the configured origin. The branded preview provides owner sign-in, sign-out, a responsive owner
+dashboard, property search and status filters, inspection creation and a
+single-section starter-checklist form using the canonical template schema.
+Set `OI_NATIVE_BRAND_NAME` to the company display name at deployment.
+The bundled house mark and navy/orange styling reuse the existing scheduler
+visual identity. The existing public scheduler and booking flow are unchanged.
 An authenticated JSON POST to `/api/native/templates` accepts the existing
 template name/schema contract (send same-origin Origin and session cookie).
 The inspection form creates an inspection record, not a customer booking or
@@ -98,7 +102,7 @@ synthetic accounts. They do not make external requests or launch workerd.
 ## Remaining milestones
 
 1. Verify the native service composition and existing authorization and validation paths.
-2. Verify native Node HTTP transport and owner-only session/auth; integrate the existing branded UI in a later milestone.
+2. Verify native Node HTTP transport, owner-only sessions, and branded owner workspace. The full inspection editor and booking integration remain future work.
 3. Filesystem-backed photo storage, access controls and report rendering.
 4. Native background jobs and durable scheduling; integration tests.
 5. Rehearse booking data import or a trusted bridge, then prove end-to-end
