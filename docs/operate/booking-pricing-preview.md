@@ -1,0 +1,7 @@
+# Configurable booking estimate preview
+
+The native public route `/book/<tenant>/estimate` is an optional, read-only preview for standalone installations. It is unavailable unless the operator supplies `BOOKING_PRICING_PREVIEW_JSON` in the React Router Worker environment. The configuration must specify the exact tenant slug, an IANA timezone, a pricing policy and optional service descriptions. The regular booking page is unchanged. No booking writes, deposits, invoices, emails or inspection records are created by the preview.
+
+See `tests/fixtures/booking-pricing-preview.json` for an entirely synthetic configuration shape, with all monetary values in cents. Supply the operator's verified configuration through deployment environment bindings or .dev.vars for local testing, not the public repository. Do not put credentials or customer data in this value. The response projects only the enabled services and fields needed to render the estimate; price rules are evaluated on the server from the current configuration. Invalid settings and cross-tenant requests fail closed.
+
+This is not a production booking or invoice integration. Before allowing reservation, connect the same validated inputs to native booking admission, persist an immutable quoted price and service scope, map primary versus specialty services to inspection records, and verify deposit and invoice amounts against that snapshot. Configure public booking and preview separately; the preview cannot be used to place or charge an appointment.
