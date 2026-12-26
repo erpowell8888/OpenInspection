@@ -1,0 +1,25 @@
+# Render compatibility feasibility (standalone)
+
+This branch is a technical investigation, not an alternate supported production deployment. The supported production engine currently targets Cloudflare Workers. The local simulator used by the browser test suite is **not** a hardened production hosting stack.
+
+## Isolated runtime probe
+
+The dedicated GitHub Actions job installs and builds the actual application, initializes local D1 with synthetic data only, then starts the compiled Worker through Wrangler in a local Docker sandbox limited to 512 MiB RAM and 0.5 CPU. The host port is bound to loopback. It initializes a synthetic workspace, creates an inspection, stops the container, starts a fresh container on the same persisted local state, and verifies authenticated access to that inspection. It reports the container's peak memory in bytes. A startup failure, failed API check or out-of-memory exit fails the probe. This is deliberately not a public Render service or a production start command. Only synthetic credentials and records are used.
+
+## Production migration gates
+
+| Subsystem | Existing native contract | Required for a non-Worker production host |
+| --- | --- | --- |
+| Application and auth | Hono, React Router, ES256 session tokens | Supported runtime, HTTPS and secure-cookie verification, production rate limiting, secret handling, health checks |
+| Database | D1/Drizzle | Durable database and schema migrations with integrity and concurrent-write tests |
+| Photos / PDF | R2 and Browser Rendering | Persistent binary storage, access control, tested report renderer with realistic photo load and bounded memory |
+| Collaborative editor | Durable Objects, WebSockets, Yjs | Reliable reconnect and persistence across server restarts |
+| Queues / scheduled work | Cloudflare Queues, scheduled handler, workflow binding | Durable job execution, backoff, restart recovery, cron scheduling and idempotent email/payment operations |
+| Existing bookings | Separate legacy SQLite schema | Read-only export and reconciliation, independent staging import, no automatic replay of notifications or charges |
+| External services | Native Google Calendar, Resend and Stripe settings | Existing credentials configured privately; real calendar and email test using designated test addresses; payments in test mode |
+
+The simulator's data durability and measured memory use do not establish these capabilities, especially PDF rendering, security, cron and queues. Do not expose it to customers or replace a working service on the basis of this probe. On a 512 MiB plan, a realistic PDF/photo workload also needs a separate measured test. The persistent data path must remain on the attached disk, never the ephemeral filesystem. A cutover needs independently verified backups, migration rehearsal and rollback.
+
+## Configuration and privacy
+
+The booking estimate, native booking and property-lookup flags remain separate opt-ins. The transitional property lookup depends on the legacy exact-match, quota-capped endpoint; it must have a durable replacement before that endpoint is retired. Existing Google OAuth and email credentials are not copied into Git, nor are raw booking databases, customer records, test/live payment secrets or report photos. Only source and synthetic test fixtures belong in this public fork. No commercial service, new account or plan upgrade is provisioned by this job.
