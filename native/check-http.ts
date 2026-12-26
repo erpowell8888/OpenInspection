@@ -25,7 +25,7 @@ async function fixture(run: (ctx: { call: ReturnType<typeof client>; engine: Ret
     const dir=mkdtempSync(join(tmpdir(),'oi-http-'));
     const engine=openNativeEngine(join(dir,'native.sqlite'),migrations,'preview');
     let time=Date.now();
-    const server=createNativeServer(engine,origin,{now:()=>time});
+    const server=createNativeServer(engine,origin,{now:()=>time,brand:'Example Inspection Company'});
     try {
         await bootstrapOwner(engine,'preview',email,password);
         await assert.rejects(bootstrapOwner(engine,'preview',email,password));
@@ -112,4 +112,34 @@ test('login throttle is bounded and resets',()=>fixture(async({call,advance})=>{
     assert.equal((await call('/login',{form:{email,password}})).status,429);
     advance(60001);
     assert.equal((await call('/login',{form:{email,password}})).status,303);
+}));
+
+test('branded workspace renders real template creation and filtered inspection list',()=>fixture(async({call})=>{
+    const login=await call('/login');
+    assert.match(login.body,/Example Inspection Company/);
+    assert.match(login.body,/src="\/brand.svg"/);
+    assert.match((await call('/brand.svg')).body,/<svg/);
+    assert.match((await call('/native.css')).body,/#c2410c/);
+    const cookie=pair((await call('/login',{form:{email,password}})).cookie);
+    const empty=await call('/',{cookie});
+    assert.match(empty.body,/Create a starter checklist/);
+    assert.match(empty.body,/No inspection templates yet/);
+    const invalid=await call('/templates',{cookie,form:{name:'Invalid',section:'',items:'Roof'}});
+    assert.equal(invalid.status,400);
+    const rejected=await call('/templates',{cookie,origin:'https://untrusted.example.invalid',form:{name:'Checklist',section:'Exterior',items:'Roof'}});
+    assert.equal(rejected.status,403);
+    const saved=await call('/templates',{cookie,form:{name:'Example checklist',section:'Exterior',items:'Roof\nGutters'}});
+    assert.equal(saved.status,303);
+    const dashboard=await call('/?saved=template',{cookie});
+    assert.match(dashboard.body,/Checklist saved/);
+    const templateId=dashboard.body.match(/<option value="([^"]+)">Example checklist<\/option>/)?.[1];
+    assert.ok(templateId);
+    const result=await call('/inspections',{cookie,form:{id:'brand-first',propertyAddress:'102 Sample Avenue',clientName:'Synthetic Client',clientEmail:'',date:'2027-01-05',templateId}});
+    assert.equal(result.status,303);
+    assert.match((await call('/?saved=inspection',{cookie})).body,/Inspection record saved/);
+    assert.match((await call('/?q=Sample',{cookie})).body,/102 Sample Avenue/);
+    assert.doesNotMatch((await call('/?q=not-found',{cookie})).body,/102 Sample Avenue/);
+    assert.match((await call('/?q=not-found',{cookie})).body,/No inspections match these filters/);
+    assert.match((await call('/?q=%3Cscript%3E',{cookie})).body,/&lt;script&gt;/);
+    assert.equal((await call('/?q=Sample')).location,'/login');
 }));
