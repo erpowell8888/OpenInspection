@@ -10,6 +10,7 @@ import { PricedBookingPanel } from '~/components/booking/PricedBookingPanel';
 import { PublicAddressAutocomplete, type PublicAddressSuggestion } from '~/components/booking/PublicAddressAutocomplete';
 import type { CompanyProfile } from '~/components/booking/booking-constants';
 import { getDeploymentProfile } from '../../../server/lib/deployment-profile';
+import { resolveTurnstile } from '../../../server/lib/middleware/bot-protection';
 import { calculatePricingPreview, projectPricingPreview, readPricingPreview, type PreviewResponse, type PublicPricingPreview } from '../../../server/lib/booking/booking-pricing-preview';
 import { formatCurrency } from '@core/field-ui/shared/format';
 import { useDisplayLocale } from '~/hooks/useSessionContext';
@@ -33,6 +34,10 @@ export async function loader({params,context,request}:Route.LoaderArgs) {
     let booking: BookingOptions|null=null;
     const env=getCloudflareEnv(context);
     if(env.BOOKING_PRICING_BOOKING_ENABLED==='1' && getDeploymentProfile(env).mode==='standalone') {
+      // A configured public site key alone does not enforce a challenge in
+      // standalone mode. Use the same server policy as native admission;
+      // do not require a widget that the API itself does not require.
+      if(!resolveTurnstile(env).enforced) profile.turnstileSiteKey=null;
       const services:BookingOptions['services']=Object.fromEntries(Object.entries(config.bookingServiceNames??{}).flatMap(([id,name])=>{
         const matches=profile.services.filter(s=>s.name===name);
         return matches.length===1&&matches[0]?[[id,matches[0]]]:[];
