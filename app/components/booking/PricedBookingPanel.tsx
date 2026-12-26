@@ -46,9 +46,7 @@ export function PricedBookingPanel({profile, tenant, timezone, service, address,
   const widget = useRef<HTMLDivElement>(null);
   // Same-frame guard for the direct native API write, including keyboard submit.
   const inFlight = useRef(false);
-  useTurnstileWidget(confirmed || ambiguous ? null : profile.turnstileSiteKey, widget, round, value => {
-    setToken(value); setChallengeError(false);
-  }, { onLoadFailed:()=>setChallengeError(true), onError:()=>{setToken(null);setChallengeError(true);}, onExpired:()=>setToken(null) });
+
 
   const amount = quote?.totalCents ?? null;
   const compatible = !!(profile.bookingOpen && profile.currency === 'USD' && quote && !quote.custom && amount !== null &&
@@ -80,6 +78,12 @@ export function PricedBookingPanel({profile, tenant, timezone, service, address,
 
   const answer=slotKey&&slots?.key===slotKey?slots:null;
   const selected=pick?.key===slotKey&&answer?.times.includes(pick.time)?pick.time:'';
+  // Load the third-party challenge only at the review point, not on page entry.
+  const showChallenge=!!profile.turnstileSiteKey&&!!selected&&!!clientName.trim()&&!!clientEmail.trim()&&!confirmed&&!ambiguous;
+  useEffect(()=>{if(!showChallenge)setToken(null);},[showChallenge]);
+  useTurnstileWidget(showChallenge ? profile.turnstileSiteKey : null, widget, round, value => {
+    setToken(value); setChallengeError(false);
+  }, { onLoadFailed:()=>setChallengeError(true), onError:()=>{setToken(null);setChallengeError(true);}, onExpired:()=>setToken(null) });
   const format=(value:number)=>formatCurrency(value,{locale,currency:'USD'});
   const canSubmit=compatible&&!!selected&&!!clientName.trim()&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail.trim())&&!pending&&!ambiguous;
 
@@ -146,7 +150,7 @@ export function PricedBookingPanel({profile, tenant, timezone, service, address,
         <label className="space-y-1 text-sm font-semibold">{m.booking_field_fullname_label()}<input className={field} autoComplete="name" required maxLength={200} value={clientName} onChange={e=>setClientName(e.target.value)}/></label>
         <label className="space-y-1 text-sm font-semibold">{m.booking_field_email_label()}<input className={field} autoComplete="email" type="email" required maxLength={254} value={clientEmail} onChange={e=>setClientEmail(e.target.value)}/></label>
       </div>
-      {profile.turnstileSiteKey&&!ambiguous&&<div ref={widget}/>}
+      {showChallenge&&<div ref={widget}/>}
       {challengeError&&<p role="alert" className="text-sm text-ih-bad-fg">{m.booking_verify_unavailable()}</p>}
       {selected&&amount!==null&&<div className="rounded-md border border-ih-border bg-ih-bg-muted p-3 text-sm"><p className="font-semibold">{formatBookingDate(date,locale)} · {timeLabel(selected,locale)}</p><p className="mt-1">{m.booking_confirm_row_total()}: {format(amount)}</p><p className="mt-1 text-ih-fg-2">{m.booking_pricing_booking_no_charge()}</p></div>}
       {error&&<p role="alert" className="rounded-md bg-ih-bad-bg p-3 text-sm font-semibold text-ih-bad-fg">{error}</p>}
