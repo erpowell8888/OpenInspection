@@ -154,5 +154,8 @@
   "booking_pricing_booking_uncertain": "We could not confirm the result of your request. Please contact the inspection company before trying again to avoid a duplicate booking.",
   "booking_pricing_booking_refused": "We could not submit your request. Check the estimate and choose an available time again.",
   "booking_pricing_booking_received": "Your inspection request has been recorded. No payment was collected. The inspection company will follow up about any remaining steps.",
-  "booking_pricing_booking_reference": "Booking reference: {id}"
+  "booking_pricing_booking_reference": "Booking reference: {id}",
+  "booking_pricing_property_loading": "Looking up property details…",
+  "booking_pricing_property_found": "Property information found. Please confirm the square footage and year built.",
+  "booking_pricing_property_manual": "Property details could not be verified. Enter or confirm them below."
 }
