@@ -69,6 +69,7 @@ let adminToken = '';
 let inspectorToken = '';
 let createdTemplateId = '';
 let createdInspectionId = '';
+let customerInspectionId = '';
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
@@ -316,6 +317,11 @@ test.describe.serial('Standalone Browser Tests', () => {
 
     test('UI-12e: customer books a verified price and exact native time from the public form', async ({page,request},testInfo)=>{
         const writes: string[]=[];
+        // Only the property provider is stubbed. Pricing, availability and all
+        // inspection writes still go to the real worker/database.
+        const address='200 Test Avenue, Example City, IA 50000';
+        await page.route('**/api/public/geocode?*',route=>route.fulfill({json:{success:true,data:[{label:address,line1:'200 Test Avenue',city:'Example City',state:'IA',zip:'50000',placeId:'synthetic-test-place'}]}}));
+        await page.route('**/book/'+TENANT_SLUG+'/property',route=>route.fulfill({json:{status:'found',sqft:2001,year:1990}}));
         page.on('request',r=>{if(r.method()==='POST'&&r.url().endsWith('/api/public/book')) writes.push(r.postData()??'');});
         await page.setViewportSize({width:1280,height:900});
         await page.goto(`${BASE_URL}/book/${TENANT_SLUG}`,{timeout:NAV_TIMEOUT,waitUntil:'networkidle'});
@@ -323,9 +329,12 @@ test.describe.serial('Standalone Browser Tests', () => {
         const submit=page.getByRole('button',{name:'Request Inspection',exact:true});
         await expect(submit).toBeDisabled();
         await expect(page.getByLabel('Square footage',{exact:true})).toBeEnabled();
-        await page.getByRole('combobox',{name:'Property address'}).fill('200 Test Avenue, Example City');
-        await page.getByLabel('Square footage',{exact:true}).fill('2001');
-        await page.getByLabel('Year built',{exact:true}).fill('1990');
+        const addressInput=page.getByRole('combobox',{name:'Property address'});
+        await addressInput.fill('200 Test Avenue');
+        await page.getByRole('option',{name:/200 Test Avenue/}).click();
+        await expect(page.getByLabel('Square footage',{exact:true})).toHaveValue('2001');
+        await expect(page.getByLabel('Year built',{exact:true})).toHaveValue('1990');
+        await expect(page.getByText('Property information found. Please confirm the square footage and year built.')).toBeVisible();
         await expect(page.getByTestId('pricing-preview-total')).toHaveText('$315.00',{timeout:10000});
         await page.getByRole('checkbox',{name:/Sample test/}).check();
         await expect(page.getByTestId('pricing-preview-total')).toHaveText('$405.00',{timeout:10000});
@@ -356,6 +365,7 @@ test.describe.serial('Standalone Browser Tests', () => {
         const response=await responsePromise;
         expect(response.status(),await response.text()).toBe(200);
         const result=(await response.json()).data;
+        customerInspectionId=result.inspectionId;
         await expect(page.getByRole('heading',{name:'Request Submitted'})).toBeVisible({timeout:10000});
         await expect(page.getByText('Booking reference: '+result.inspectionId)).toBeVisible();
         expect(writes).toHaveLength(1);
@@ -367,6 +377,23 @@ test.describe.serial('Standalone Browser Tests', () => {
         expect(record.inspections).toHaveLength(1);
         expect(record.inspections[0]).toMatchObject({id:result.inspectionId,price:40500,templateId:createdTemplateId});
         expect(record.notes).toContain('Total: 405.00');
+    });
+
+    test('UI-12f: owner opens the customer booking in the native inspection hub and editor', async ({page,request},testInfo)=>{
+        expect(customerInspectionId).toBeTruthy();
+        const unauth=await request.get(BASE_URL+'/inspections/'+customerInspectionId,{maxRedirects:0});
+        expect([301,302,303,307,308]).toContain(unauth.status());
+        await gotoAuth(page,'/inspections/'+customerInspectionId,adminToken);
+        for(const heading of ['People','Schedule','Services','Agreement','Invoice','Report'])
+            await expect(page.getByRole('heading',{name:heading,exact:true})).toBeVisible();
+        await expect(page.getByText('Browser Pricing Client',{exact:true}).first()).toBeVisible();
+        await page.screenshot({path:testInfo.outputPath('booking-owner-hub.png'),fullPage:true});
+        const editor=page.getByRole('link',{name:'Open editor'});
+        await expect(editor).toBeVisible();
+        await editor.click();
+        await expect(page).toHaveURL(new RegExp('/inspections/'+customerInspectionId+'/edit'));
+        await expect(page.getByRole('main')).toBeVisible();
+        await page.screenshot({path:testInfo.outputPath('booking-owner-editor.png'),fullPage:true});
     });
 
     // ── Inspection Edit Page ──────────────────────────────────────────────────
