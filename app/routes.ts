@@ -27,6 +27,7 @@ export default [
   // Public pages — no auth, minimal layout, SSR for SEO
   layout("routes/public-layout.tsx", [
     route("book/:tenant", "routes/public/booking.tsx"),
+    route("book/:tenant/estimate", "routes/public/booking-estimate.tsx"),
     route("report/:tenant/:id", "routes/public/report.tsx"),
     route(
       "agreements/sign/:tenant/:token",
