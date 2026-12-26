@@ -23,8 +23,7 @@ SQL input must originate from trusted application code, not a public request.
 Tenant scoping remains the responsibility of the existing verified-context
 data-access layer. The native engine composes the existing Drizzle driver, tenant-scoped database,
 password authentication, templates and inspection creation pipeline. Unsupported
-D1 features are not emulated. This code does not run the existing Worker,
-HTTP server or UI on Node.
+D1 features are not emulated. This code does not run the existing Worker or full existing UI on Node.
 
 ## Native inspection engine milestone
 
@@ -38,7 +37,7 @@ The acceptance test uses synthetic tenants and accounts, checks existing
 password and JWT verification, validates templates and creates inspections
 through the original service (including report and results creation), tests
 tenant isolation and checks persistence after restart. The engine is internal
-service composition only; it is not an HTTP API or a session boundary.
+service composition; the native HTTP transport below adds a separate session boundary.
 See the Native inspection engine GitHub Actions run for verification status.
 
 Native migrations run transactionally, record source migration hashes, and
@@ -48,10 +47,58 @@ Importing an existing installation, including any external booking store,
 requires a future migration rehearsal with backups and explicit mapping;
 never point the diagnostic directly at a live database.
 
+## Native HTTP milestone (single owner preview)
+
+Use Node 24 and the existing `npm ci` install. Configure an **absolute new
+private database file**, a workspace slug, and an exact browser origin.
+For example, set `OI_NATIVE_DB` to a file inside an existing private
+directory, `OI_NATIVE_TENANT` to a new slug, and `OI_NATIVE_ORIGIN` to
+`http://127.0.0.1:3000`. Supply `OI_NATIVE_OWNER_EMAIL` and a strong unique
+password of at least 16 characters in `OI_NATIVE_OWNER_PASSWORD` through
+a private environment, not source control or shell history. With the server
+stopped, run once:
+
+```sh
+node --import tsx native/start.ts bootstrap
+```
+
+Remove the bootstrap password from the environment, then start:
+
+```sh
+node --import tsx native/start.ts serve
+```
+
+Open the configured origin. The minimal preview provides owner sign-in,
+sign-out, a list of saved inspections and a create form when templates exist.
+An authenticated JSON POST to `/api/native/templates` accepts the existing
+template name/schema contract (send same-origin Origin and session cookie).
+The inspection form creates an inspection record, not a customer booking or
+calendar reservation; the date-only entry uses noon UTC for the existing
+ISO datetime input. No customer notifications, payments or photo features run.
+
+The server defaults to loopback. A configured HTTPS origin requires a trusted
+TLS-terminating reverse proxy; preserve the public Host and strip untrusted
+forwarding headers. Do not expose a raw HTTP port publicly. Session tokens are
+random, hashed at rest in process memory, host-only HttpOnly, SameSite=Strict,
+Secure for HTTPS, expire after eight hours and disappear at restart. Every
+protected request rechecks the owner role, active tenant, deleted status,
+password hash, TOTP status and durable invalidation marker. TOTP-enabled
+accounts fail closed until the challenge flow is ported. A bounded global
+login throttle is suitable only for single-owner preview; distributed abuse
+controls, full operational security review, backup strategy and production
+capacity verification remain prerequisites for public deployment.
+
+```sh
+node --import tsx --test native/check-http.ts
+```
+
+The HTTP acceptance checks use a real network socket, temporary databases and
+synthetic accounts. They do not make external requests or launch workerd.
+
 ## Remaining milestones
 
 1. Verify the native service composition and existing authorization and validation paths.
-2. Native Node HTTP transport and secure session/auth, with regression tests.
+2. Verify native Node HTTP transport and owner-only session/auth; integrate the existing branded UI in a later milestone.
 3. Filesystem-backed photo storage, access controls and report rendering.
 4. Native background jobs and durable scheduling; integration tests.
 5. Rehearse booking data import or a trusted bridge, then prove end-to-end
