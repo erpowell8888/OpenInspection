@@ -21,9 +21,25 @@ The binding provides prepare, bind, all, raw, first, run and batch, matching
 the expected shape of the D1-style calls used by existing data access. All
 SQL input must originate from trusted application code, not a public request.
 Tenant scoping remains the responsibility of the existing verified-context
-data-access layer. The subset has not yet been exercised by the actual
-Drizzle driver or inspection API; unsupported D1 features are not emulated.
-This code does not run the existing Worker, HTTP server or UI on Node.
+data-access layer. The native engine composes the existing Drizzle driver, tenant-scoped database,
+password authentication, templates and inspection creation pipeline. Unsupported
+D1 features are not emulated. This code does not run the existing Worker,
+HTTP server or UI on Node.
+
+## Native inspection engine milestone
+
+After installing the checked-in dependencies with `npm ci`, run:
+
+```sh
+node --import tsx --test native/check-engine.ts
+```
+
+The acceptance test uses synthetic tenants and accounts, checks existing
+password and JWT verification, validates templates and creates inspections
+through the original service (including report and results creation), tests
+tenant isolation and checks persistence after restart. The engine is internal
+service composition only; it is not an HTTP API or a session boundary.
+See the Native inspection engine GitHub Actions run for verification status.
 
 Native migrations run transactionally, record source migration hashes, and
 refuse to initialize any pre-existing database without the native ledger.
@@ -34,8 +50,7 @@ never point the diagnostic directly at a live database.
 
 ## Remaining milestones
 
-1. Connect existing Drizzle and scoped inspection service paths to the native
-   binding; exercise the same application authorization and validation paths.
+1. Verify the native service composition and existing authorization and validation paths.
 2. Native Node HTTP transport and secure session/auth, with regression tests.
 3. Filesystem-backed photo storage, access controls and report rendering.
 4. Native background jobs and durable scheduling; integration tests.
