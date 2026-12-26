@@ -1,0 +1,38 @@
+name: Booking layout smoke
+on:
+  push:
+    branches: ['feature/booking-layout']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: booking-layout-smoke-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - run: npm run gate -- english
+      - run: npm run gate -- ds
+      - run: npm run i18n:compile:cached
+      - run: npx vitest run --config vitest.config.ts app/components/booking/BookingEstimate.test.tsx
+      - run: node scripts/gen-e2e-dev-vars.mjs
+      - run: npx playwright install --with-deps chromium
+      - name: Verify booking interface against real standalone worker
+        run: npx playwright test --project=browser --workers=1 --retries=0 --grep 'SETUP:|UI-12b:'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: booking-layout-screenshots
+          path: test-results/**/booking-*.png
+          if-no-files-found: ignore
+          retention-days: 7
