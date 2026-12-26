@@ -28,7 +28,15 @@ fi
 # hosting integration needs a separate audited HTTP ingress and TLS handling.
 # Keep the persistence location independent of the build output.
 export WRANGLER_SEND_METRICS=false
-exec ./node_modules/.bin/wrangler dev --local \
+# The build has already bundled the worker. Compare skipping Wrangler's
+# additional bundling pass, but only when explicitly requested.
+bundle_args=()
+case "${OPENINSPECTION_PREBUILT_ONLY:-0}" in
+  0) ;;
+  1) bundle_args+=(--no-bundle) ;;
+  *) echo "OPENINSPECTION_PREBUILT_ONLY must be 0 or 1." >&2; exit 2 ;;
+esac
+exec ./node_modules/.bin/wrangler dev --local "${bundle_args[@]}" \
   -c build/server/wrangler.json --persist-to "$state" \
   --ip 127.0.0.1 --port "$port" \
   --var "APP_BASE_URL:http://127.0.0.1:$port"
