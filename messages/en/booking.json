@@ -139,5 +139,20 @@
   "booking_pricing_failed": "We could not calculate this estimate. Please check your selections.",
   "booking_pricing_updating": "Calculating your estimate…",
   "booking_pricing_retry": "Recalculate",
-  "booking_pricing_unavailable": "This estimate preview is not available."
+  "booking_pricing_unavailable": "This estimate preview is not available.",
+  "booking_pricing_booking_notice": "Choose your services, review your estimate, and request an available appointment. No payment is collected when you submit.",
+  "booking_pricing_booking_heading": "Choose your inspection date and time",
+  "booking_pricing_booking_timezone": "All times are shown in {timezone}.",
+  "booking_pricing_booking_unavailable": "This estimate cannot be booked online. Please contact the inspection company to arrange it.",
+  "booking_pricing_booking_complete_estimate": "Complete a bookable estimate and enter the property address to choose an appointment.",
+  "booking_pricing_booking_times": "Available start times",
+  "booking_pricing_booking_loading": "Checking available times…",
+  "booking_pricing_booking_slots_error": "We could not check availability. Please try again.",
+  "booking_pricing_booking_outside": "This property is outside the available service area. Please contact the inspection company.",
+  "booking_pricing_booking_no_charge": "No payment is due on this form.",
+  "booking_pricing_booking_required": "Enter your property and contact details, calculate an estimate, and select an available time to continue.",
+  "booking_pricing_booking_uncertain": "We could not confirm the result of your request. Please contact the inspection company before trying again to avoid a duplicate booking.",
+  "booking_pricing_booking_refused": "We could not submit your request. Check the estimate and choose an available time again.",
+  "booking_pricing_booking_received": "Your inspection request has been recorded. No payment was collected. The inspection company will follow up about any remaining steps.",
+  "booking_pricing_booking_reference": "Booking reference: {id}"
 }
