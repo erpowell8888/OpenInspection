@@ -167,6 +167,7 @@
     "swagger-ui-dist": "^5.36.0",
     "tailwindcss": "4.3.5",
     "tsup": "^9.0.0",
+    "sharp": "0.35.5",
     "tsx": "4.23.16",
     "typescript": "6.0.3",
     "typescript-eslint": "8.75.0",
