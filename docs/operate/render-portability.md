@@ -6,6 +6,10 @@ This branch is a technical investigation, not an alternate supported production 
 
 The dedicated GitHub Actions job installs and builds the actual application, initializes local D1 with synthetic data only, then starts the compiled Worker through Wrangler in a local Docker sandbox limited to 512 MiB RAM and 0.5 CPU. The host port is bound to loopback. It initializes a synthetic workspace, creates an inspection, stops the container, starts a fresh container on the same persisted local state, and verifies authenticated access to that inspection. It reports the container's peak memory in bytes. A startup failure, failed API check or out-of-memory exit fails the probe. This is deliberately not a public Render service or a production start command. Only synthetic credentials and records are used.
 
+### Memory profiling experiment
+
+The follow-up probe uses the prebuilt Worker, skips redundant Wrangler bundling, caps the Node wrapper's old-space heap at 192 MiB, and limits glibc allocator arenas. It records whole-container peak memory and process RSS at startup and after authenticated writes. The heap cap is not a cap on the whole process or on workerd. The fresh test initializes and writes under 512 MiB. If that fails, a diagnostic control uses 2 GiB **on the GitHub runner only** for initial synthetic setup, followed by a fresh container limited to 512 MiB for reading the saved inspection and creating a second one. The fresh and control runs use independent copies of the migrated local database. A control pass does not make failure of fresh setup a pass, and neither case certifies production.
+
 ## Production migration gates
 
 | Subsystem | Existing native contract | Required for a non-Worker production host |
