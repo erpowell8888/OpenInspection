@@ -16,8 +16,8 @@ cleanup() {
 trap cleanup EXIT
 start() {
   docker run --detach --name "$name" --init --memory=512m --memory-swap=512m --cpus=0.5 \
-    --publish "127.0.0.1:$port:$port" --volume "$PWD:/app" --workdir /app \
-    --env WRANGLER_SEND_METRICS=false --env CI=true node:24-trixie-slim \
+    --publish "127.0.0.1:$port:$port" --volume "$PWD:/app" --volume /etc/ssl/certs:/etc/ssl/certs:ro --workdir /app \
+    --env WRANGLER_SEND_METRICS=false --env CI=true --env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt node:24-trixie-slim \
     ./node_modules/.bin/wrangler dev --local -c build/server/wrangler.json --persist-to .wrangler/state \
     --ip 0.0.0.0 --port "$port" --var E2E_EMAIL_SINK:1 --var SETUP_CODE:000000 \
     --var DISABLE_RATE_LIMIT:1 --var APP_BASE_URL:http://127.0.0.1:8789 >/dev/null
