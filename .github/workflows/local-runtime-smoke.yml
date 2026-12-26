@@ -1,0 +1,70 @@
+name: Local runtime compatibility smoke
+on:
+  push:
+    branches: ['spike/render-compatibility']
+    paths: ['.github/workflows/local-runtime-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - run: npm run gate -- english
+      - name: Create throwaway local test configuration
+        run: node scripts/gen-e2e-dev-vars.mjs
+      - name: Exercise existing standalone API tests
+        run: npx playwright test --project=api --workers=1 --retries=0
+      - name: Confirm inspection data survives a new runtime process
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only the isolated GitHub runner and synthetic E2E database are used.
+          # This is not a deploy recipe or a production server configuration.
+          setsid ./node_modules/.bin/wrangler dev -c build/server/wrangler.json --persist-to .wrangler/state --ip 0.0.0.0 --port 8790 --var E2E_EMAIL_SINK:1 --var APP_BASE_URL:http://127.0.0.1:8790 > /tmp/local-runtime-smoke.log 2>&1 &
+          worker=$!
+          trap 'kill -- -"$worker" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 90); do
+            if curl --fail --silent http://127.0.0.1:8790/status >/dev/null; then break; fi
+            if ! kill -0 "$worker" 2>/dev/null; then echo 'Local worker exited'; exit 1; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:8790/status >/dev/null
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { randomBytes } from 'node:crypto';
+          const origin = 'http://127.0.0.1:8790';
+          const csrf = randomBytes(16).toString('hex');
+          // Synthetic credentials from tests/e2e/standalone-api.spec.ts only.
+          const login = await fetch(origin + '/api/auth/login', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-CSRF-Token': csrf,
+              Cookie: '__Host-csrf_token=' + csrf,
+            },
+            body: JSON.stringify({ email: 'admin@autotest.com', password: 'Password123!' }),
+          });
+          assert.equal(login.status, 200, 'Existing test admin must be able to log in after restart');
+          const token = login.headers.getSetCookie().join('; ').match(/__Host-inspector_token=([^;]+)/)?.[1];
+          assert.ok(token, 'Login must set the auth cookie');
+          const records = await fetch(origin + '/api/inspections?search=Evergreen', {
+            headers: { Authorization: 'Bearer ' + token },
+          });
+          assert.equal(records.status, 200);
+          const { data } = await records.json();
+          const inspections = Array.isArray(data) ? data : data?.inspections ?? [];
+          assert.ok(inspections.length > 0, 'The inspection created by the API suite must survive restart');
+          const restricted = await fetch(origin + '/inspections', { redirect: 'manual' });
+          assert.equal(restricted.status, 302, 'Anonymous access must still redirect');
+          console.log('Local runtime restart, login, inspection persistence and anonymous route guard passed.');
+          JS
