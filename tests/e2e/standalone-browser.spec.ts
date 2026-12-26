@@ -183,11 +183,20 @@ test.describe.serial('Standalone Browser Tests', () => {
         const slots = (previous.availability ?? previous.data?.availability ?? []).map(
             ({ dayOfWeek, startTime, endTime }: { dayOfWeek: number; startTime: string; endTime: string }) => ({ dayOfWeek, startTime, endTime }),
         );
-        const update = await request.put(`${BASE_URL}/api/availability`, {
-            headers, data: { slots: [{ dayOfWeek: 1, startTime: '09:00', endTime: '17:00' }] },
-        });
-        expect(update.ok()).toBeTruthy();
+        const brandingBefore = await request.get(`${BASE_URL}/api/admin/branding`, { headers: { Authorization: `Bearer ${adminToken}` } });
+        expect(brandingBefore.ok()).toBeTruthy();
+        const timezoneBefore = (await brandingBefore.json()).data.branding.defaultTimezone;
         try {
+            const update = await request.put(`${BASE_URL}/api/availability`, {
+                headers, data: { slots: [{ dayOfWeek: 1, startTime: '09:00', endTime: '17:00' }] },
+            });
+            expect(update.ok()).toBeTruthy();
+            const branding = await apiPost(request, '/api/admin/branding', adminToken, { defaultTimezone: 'America/Chicago' });
+            expect(branding.ok(), await branding.text()).toBeTruthy();
+            const profile = await request.get(`${BASE_URL}/api/public/book/${TENANT_SLUG}`);
+            expect(profile.ok()).toBeTruthy();
+            const profileData = (await profile.json()).data;
+            expect(profileData.bookingOpen, profileData.bookingClosedReason ?? 'booking open').toBe(true);
             await page.setViewportSize({ width: 1280, height: 900 });
             await page.goto(`${BASE_URL}/book/${TENANT_SLUG}`, { timeout: NAV_TIMEOUT, waitUntil: 'networkidle' });
             const estimate = page.getByRole('complementary', { name: 'Total' });
@@ -209,6 +218,8 @@ test.describe.serial('Standalone Browser Tests', () => {
         } finally {
             const restored = await request.put(`${BASE_URL}/api/availability`, { headers, data: { slots } });
             expect(restored.ok()).toBeTruthy();
+            const brandingRestored = await apiPost(request, '/api/admin/branding', adminToken, { defaultTimezone: timezoneBefore });
+            expect(brandingRestored.ok(), await brandingRestored.text()).toBeTruthy();
         }
     });
 
