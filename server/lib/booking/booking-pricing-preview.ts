@@ -17,7 +17,7 @@ const policy = z.object({
     ctx.addIssue({code:'custom',message:'Invalid pricing catalog or rules'});
   }
 });
-const configSchema = z.object({ tenantSlug: z.string().min(1).max(100), timezone: z.string().max(100), policy, serviceDescriptions: z.record(z.string(),z.string().max(2000)).optional() }).strict();
+const configSchema = z.object({ tenantSlug: z.string().min(1).max(100), timezone: z.string().max(100), policy, serviceDescriptions: z.record(z.string(),z.string().max(2000)).optional(), bookingServiceNames: z.record(id,z.string().trim().min(1).max(200)).optional() }).strict();
 export type PreviewConfig = z.infer<typeof configSchema>;
 export const pricingPreviewInputSchema = z.object({
   serviceId: id, sqft: z.number().int().min(1).max(100000), year: z.number().int().min(1700).max(9999), units: z.number().int().min(2).max(4), quantity: z.number().int().min(1).max(20), waiver: z.boolean(), discount: z.boolean(), addonIds: z.array(id).max(100),
