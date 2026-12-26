@@ -5,6 +5,7 @@ import type { openNativeEngine } from './engine';
 import { readFileSync } from 'node:fs';
 import { loginPage, dashboardPage, formErrorPage } from './workspace.mjs';
 import { editorLink, editorPage, editorErrorPage } from './editor-view.mjs';
+import { createPhotoStore, MAX_UPLOAD_BYTES, PhotoError } from './photos';
 const css = readFileSync(new URL('./workspace.css', import.meta.url), 'utf8');
 const brandMark = readFileSync(new URL('./brand.svg', import.meta.url), 'utf8');
 
@@ -35,6 +36,31 @@ async function input(req: IncomingMessage) {
         return result as Record<string, unknown>;
     } catch { throw new RequestError(400); }
 }
+async function photoInput(req:IncomingMessage) {
+    const type=req.headers['content-type']??'';
+    if(!/^multipart\/form-data\s*;/i.test(type))throw new PhotoError(415,'Select an image file');
+    const limit=MAX_UPLOAD_BYTES+65536;
+    if(Number(req.headers['content-length'])>limit)throw new PhotoError(413,'Choose a photo smaller than 10 MB');
+    let size=0;const chunks:Buffer[]=[];
+    for await(const chunk of req.iterator({destroyOnReturn:false})){
+        size+=chunk.length;if(size>limit)throw new PhotoError(413,'Choose a photo smaller than 10 MB');
+        chunks.push(chunk);
+    }
+    let form:FormData;
+    try {form=await new Request('http://localhost/upload',{method:'POST',headers:{'Content-Type':type},body:Buffer.concat(chunks)}).formData();}
+    catch {throw new PhotoError(400,'Invalid photo upload');}
+    const allowed=['section','item','version','caption','photo'];
+    if([...form.keys()].some(k=>!allowed.includes(k))||allowed.some(k=>form.getAll(k).length>1))throw new PhotoError(400,'Invalid photo form');
+    const file=form.get('photo');
+    if(!(file instanceof File)||file.size===0)throw new PhotoError(400,'Select an image file');
+    if(file.size>MAX_UPLOAD_BYTES)throw new PhotoError(413,'Choose a photo smaller than 10 MB');
+    const fields:Record<string,unknown>={};
+    for(const k of ['section','item','version','caption']){
+        const value=form.get(k);if(typeof value!=='string')throw new PhotoError(400,'Invalid photo form');
+        fields[k]=value;
+    }
+    return {fields,bytes:Buffer.from(await file.arrayBuffer())};
+}
 function inspectInput(data: Record<string, unknown>) {
     // Allow only the fields exposed by this limited owner workflow; do not let
     // callers supply tenant, status, payment data, or arbitrary assignment.
@@ -45,7 +71,7 @@ function inspectInput(data: Record<string, unknown>) {
 const summary = (row: { id: string; propertyAddress: string; date: string; status: string }) =>
     ({ id: row.id, propertyAddress: row.propertyAddress, date: row.date, status: row.status });
 
-export function createNativeServer(engine: Engine, origin: string, options: { now?: () => number; brand?: string } = {}) {
+export function createNativeServer(engine: Engine, origin: string, options: { now?: () => number; brand?: string; photoDir?: string } = {}) {
     const url = new URL(origin);
     if (url.origin !== origin || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname)))) {
         throw new Error('Set an exact HTTPS origin or an HTTP loopback origin');
@@ -56,6 +82,8 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
     const brand = options.brand?.trim() || 'Inspection workspace';
     if (brand.length > 100) throw new Error('Brand name too long');
     const sessions = new Map<string, Session>();
+    const photoStore=options.photoDir?createPhotoStore(options.photoDir):null;
+    let uploadBusy=false;
     let loginWindow = 0, attempts = 0;
     function cookie(req: IncomingMessage) {
         const values = (req.headers.cookie ?? '').split(';').map(s=>s.trim()).filter(s=>s.startsWith(cookieName+'='));
@@ -95,6 +123,7 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
             // Only the dashboard supports query parameters. Other paths remain exact.
             const dashboard = raw === '/' || raw.startsWith('/?');
             const editorRoute = /^\/inspections\/([A-Za-z0-9_-]{1,64})\/edit(?:\?([^#]*))?$/.exec(raw);
+            const photoRoute=/^\/inspections\/([A-Za-z0-9_-]{1,64})\/photos(?:\/(edit|[a-f0-9-]{36}))?$/.exec(raw);
             const path = dashboard ? '/' : raw;
             const query = new URLSearchParams(dashboard ? raw.slice(2) : editorRoute?.[2]??'');
             if (req.headers.host !== url.host) throw new RequestError(400);
@@ -134,6 +163,41 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
                 sessions.delete(cookie(req)); setCookie(res,'',0); return redirect(res,'/login');
             }
             const owner = current.owner;
+            if(photoRoute) {
+                if(!photoStore)return json(res,404,{error:'Photo storage is not configured'});
+                const id=photoRoute[1]!, action=photoRoute[2];
+                const {EditorError}=await import('./findings');
+                let draft:Record<string,unknown>={};
+                let held=false;
+                try {
+                    if(req.method==='GET'&&action&&action!=='edit') {
+                        const key=await owner.findPhoto(id,action);
+                        const bytes=await photoStore.read(key);
+                        res.writeHead(200,{'Content-Type':'image/jpeg','Content-Length':bytes.length,'Content-Disposition':'inline'});
+                        res.end(bytes);return;
+                    }
+                    if(req.method==='POST'&&!action) {
+                        if(uploadBusy)throw new PhotoError(429,'Another photo is uploading. Try again shortly.');
+                        uploadBusy=true;held=true;
+                        const upload=await photoInput(req);draft=upload.fields;
+                        // Check session again before any disk write, and serialize
+                        // with the same finding writer used by notes and ratings.
+                        await owner.changePhoto(id,draft,async()=>(await session(req))===current,
+                            async()=>photoStore.save(await photoStore.normalize(upload.bytes)));
+                    } else if(req.method==='POST'&&action==='edit') {
+                        draft=await input(req);
+                        if(Object.keys(draft).some(k=>!['section','item','version','caption','photoId','operation'].includes(k)))throw new PhotoError(400,'Invalid photo form');
+                        await owner.changePhoto(id,draft,async()=>(await session(req))===current);
+                    } else return json(res,404,{error:'Photo not found'});
+                    return redirect(res,editorLink(id,String(draft.section),String(draft.item))+'&photoSaved=1');
+                } catch(error) {
+                    req.resume();
+                    const status=error instanceof EditorError||error instanceof PhotoError?error.status:500;
+                    const message=error instanceof EditorError||error instanceof PhotoError?error.message:'Photo could not be saved or opened';
+                    if(req.method==='GET')return json(res,status,{error:message});
+                    return send(res,status,editorErrorPage(brand,id,message,draft));
+                } finally {if(held)uploadBusy=false;}
+            }
             if(editorRoute) {
                 const id=editorRoute[1]!;
                 const {EditorError}=await import('./findings');
@@ -147,7 +211,7 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
                     const editor=await owner.loadFindings(id);
                     const sectionId=query.get('section')??'', itemId=query.get('item')??'';
                     if((sectionId||itemId)&&!editor.sections.some(s=>s.id===sectionId&&s.items.some(i=>i.id===itemId))) throw new EditorError(404,'Checklist item not found');
-                    return send(res,200,editorPage(brand,editor,{sectionId,itemId,saved:query.get('saved')==='1'}));
+                    return send(res,200,editorPage(brand,editor,{sectionId,itemId,saved:query.get('saved')==='1',photoSaved:query.get('photoSaved')==='1',photosEnabled:!!photoStore}));
                 } catch(error) {
                     if(error instanceof EditorError) return send(res,error.status,editorErrorPage(brand,id,error.message,draft));
                     throw error;
