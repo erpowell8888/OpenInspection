@@ -39,6 +39,8 @@ export type WorkerEnv = Env & {
    * against; it is provisioned via `wrangler secret` / `.dev.vars`.
    */
   SESSION_SECRET?: string;
+  /** Optional standalone-only, tenant-scoped pricing preview configuration (JSON). No booking writes. */
+  BOOKING_PRICING_PREVIEW_JSON?: string;
   /**
    * Base URL of the API when it is reached over HTTP instead of the in-process
    * self-binding. Lives only in the gitignored wrangler.local / wrangler.saas
