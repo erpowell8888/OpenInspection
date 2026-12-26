@@ -8,7 +8,6 @@ import { TemplateService } from '../server/services/template.service';
 import { ROLE, isAdminRole } from '../server/lib/auth/roles';
 import { CreateTemplateSchema } from '../server/lib/validations/template.schema';
 import { CreateInspectionSchema } from '../server/lib/validations/inspection.schema';
-import { createFindingEditor } from './findings';
 import { openNativeDatabase } from './sqlite.mjs';
 
 export function openNativeEngine(file: string, migrationDir: string, tenantId: string) {
@@ -21,7 +20,8 @@ export function openNativeEngine(file: string, migrationDir: string, tenantId: s
     const auth = new AuthService(binding);
     const templates = new TemplateService(binding);
     const sdb = createScopedDb(db, tenantId);
-    const findings = createFindingEditor(db,binding,tenantId);
+    let findingEditor: Promise<ReturnType<typeof import('./findings')['createFindingEditor']>> | undefined;
+    const findings = () => findingEditor ??= import('./findings').then(m=>m.createFindingEditor(db,binding,tenantId));
     return {
         // Internal setup/testing access; never return this object to a client.
         db,
@@ -57,8 +57,8 @@ export function openNativeEngine(file: string, migrationDir: string, tenantId: s
                         && current.status === 'active' && current.passwordHash === user.passwordHash
                         && (!marker || authenticatedAt > marker.invalidatedAt);
                 },
-                loadFindings: (id:string) => findings.load(id),
-                saveFinding(id:string,input:Record<string,unknown>,authorize:()=>Promise<boolean>) {return findings.save(id,input,user.id,authorize);},
+                loadFindings: async (id:string) => (await findings()).load(id),
+                async saveFinding(id:string,input:Record<string,unknown>,authorize:()=>Promise<boolean>) {return (await findings()).save(id,input,user.id,authorize);},
                 listTemplates: () => sdb.list(schema.templates),
                 createTemplate: async (input: unknown) => {
                     const parsed = CreateTemplateSchema.parse(input);
