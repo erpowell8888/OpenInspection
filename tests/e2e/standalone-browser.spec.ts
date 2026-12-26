@@ -318,13 +318,15 @@ test.describe.serial('Standalone Browser Tests', () => {
         const writes: string[]=[];
         page.on('request',r=>{if(r.method()==='POST'&&r.url().endsWith('/api/public/book')) writes.push(r.postData()??'');});
         await page.setViewportSize({width:1280,height:900});
-        await page.goto(`${BASE_URL}/book/${TENANT_SLUG}`,{timeout:NAV_TIMEOUT,waitUntil:'domcontentloaded'});
+        await page.goto(`${BASE_URL}/book/${TENANT_SLUG}`,{timeout:NAV_TIMEOUT,waitUntil:'networkidle'});
         await expect(page).toHaveURL(/\/estimate$/);
         const submit=page.getByRole('button',{name:'Request Inspection',exact:true});
         await expect(submit).toBeDisabled();
+        await expect(page.getByLabel('Square footage',{exact:true})).toBeEnabled();
         await page.getByRole('combobox',{name:'Property address'}).fill('200 Test Avenue, Example City');
         await page.getByLabel('Square footage',{exact:true}).fill('2001');
         await page.getByLabel('Year built',{exact:true}).fill('1990');
+        await expect(page.getByTestId('pricing-preview-total')).toHaveText('$315.00',{timeout:10000});
         await page.getByRole('checkbox',{name:/Sample test/}).check();
         await expect(page.getByTestId('pricing-preview-total')).toHaveText('$405.00',{timeout:10000});
         await page.getByLabel('Full name',{exact:true}).fill('Browser Pricing Client');
