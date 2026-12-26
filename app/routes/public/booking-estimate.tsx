@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFetcher, useLoaderData } from 'react-router';
 import type { Route } from './+types/booking-estimate';
 import { createApi } from '~/lib/api-client.server';
@@ -96,29 +96,33 @@ export function PricingPreviewForm({preview,currency,profile,booking}:{preview:P
   const [address,setAddress]=useState('');
   const [addressPick,setAddressPick]=useState<PublicAddressSuggestion|null>(null);
   const [propertyStatus,setPropertyStatus]=useState<'idle'|'loading'|'found'|'manual'>('idle');
+  const addressGeneration=useRef(0);
+  const edited=useRef({sqft:false,year:false});
   const lookupEnabled=booking?.propertyLookupEnabled===true;
   const tenant=booking?.tenant;
   useEffect(()=>{
     if(!lookupEnabled||!tenant||!addressPick) return;
     if(!addressPick.city||!addressPick.state||!addressPick.zip){setPropertyStatus('manual');return;}
     const ctrl=new AbortController();
+    const generation=addressGeneration.current;
+    const active=()=>!ctrl.signal.aborted&&generation===addressGeneration.current;
     setPropertyStatus('loading');
     void (async()=>{
       try{
         const response=await fetch('/book/'+encodeURIComponent(tenant)+'/property',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({line1:addressPick.line1,city:addressPick.city,state:addressPick.state,zip:addressPick.zip}),signal:ctrl.signal});
         const result=await response.json() as PropertyLookupResult;
-        if(ctrl.signal.aborted)return;
+        if(!active())return;
         if(response.ok&&result.status==='found'){
-          if(result.sqft!==undefined)setSqft(value=>value||String(result.sqft));
-          if(result.year!==undefined)setYear(value=>value||String(result.year));
+          if(result.sqft!==undefined&&!edited.current.sqft)setSqft(value=>value||String(result.sqft));
+          if(result.year!==undefined&&!edited.current.year)setYear(value=>value||String(result.year));
           setPropertyStatus('found');
         }else setPropertyStatus('manual');
-      }catch{if(!ctrl.signal.aborted)setPropertyStatus('manual');}
+      }catch{if(active())setPropertyStatus('manual');}
     })();
     return ()=>ctrl.abort();
   },[lookupEnabled,tenant,addressPick]);
   function changeAddress(value:string){
-    if(value!==address){setSqft('');setYear('');setPropertyStatus('idle');}
+    if(value!==address){addressGeneration.current++;edited.current={sqft:false,year:false};setSqft('');setYear('');setPropertyStatus('idle');}
     setAddress(value);
   }
   const [bookingPending,setBookingPending]=useState(false);
@@ -151,8 +155,8 @@ export function PricingPreviewForm({preview,currency,profile,booking}:{preview:P
       <fieldset className="space-y-3"><legend className="mb-2 text-lg font-semibold">{m.booking_pricing_property()}</legend>
         {lookupEnabled&&propertyStatus!=='idle'&&<p role="status" className="text-sm text-ih-fg-2">{propertyStatus==='loading'?m.booking_pricing_property_loading():propertyStatus==='found'?m.booking_pricing_property_found():m.booking_pricing_property_manual()}</p>}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label className="space-y-1 text-sm font-semibold">{m.booking_pricing_sqft()}<input className={field} type="number" min={1} max={100000} step={1} value={sqft} onChange={e=>setSqft(e.target.value)}/></label>
-          <label className="space-y-1 text-sm font-semibold">{m.booking_pricing_year()}<input className={field} type="number" min={1700} max={preview.currentYear+1} step={1} value={year} onChange={e=>setYear(e.target.value)}/></label>
+          <label className="space-y-1 text-sm font-semibold">{m.booking_pricing_sqft()}<input className={field} type="number" min={1} max={100000} step={1} value={sqft} onChange={e=>{edited.current.sqft=true;setSqft(e.target.value);}}/></label>
+          <label className="space-y-1 text-sm font-semibold">{m.booking_pricing_year()}<input className={field} type="number" min={1700} max={preview.currentYear+1} step={1} value={year} onChange={e=>{edited.current.year=true;setYear(e.target.value);}}/></label>
           {unitVisible&&<label className="space-y-1 text-sm font-semibold">{m.booking_pricing_units()}<input className={field} type="number" min={2} max={4} step={1} value={units} onChange={e=>setUnits(e.target.value)}/></label>}
         </div>
       </fieldset>
