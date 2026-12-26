@@ -2,7 +2,7 @@ name: Local runtime compatibility smoke
 on:
   push:
     branches: ['spike/render-compatibility']
-    paths: ['.github/workflows/local-runtime-smoke.yml']
+    paths: ['.github/workflows/local-runtime-smoke.yml', 'scripts/run-local-host.sh']
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,13 +24,32 @@ jobs:
         run: node scripts/gen-e2e-dev-vars.mjs
       - name: Exercise existing standalone API tests
         run: npx playwright test --project=api --workers=1 --retries=0
+      - name: Reject unsafe launcher configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          if bash scripts/run-local-host.sh; then
+            echo 'Launcher accepted missing experiment opt-in'; exit 1
+          fi
+          if OPENINSPECTION_RUNTIME_EXPERIMENT=1 OPENINSPECTION_STATE_DIR=relative bash scripts/run-local-host.sh; then
+            echo 'Launcher accepted relative state path'; exit 1
+          fi
+          if OPENINSPECTION_RUNTIME_EXPERIMENT=1 OPENINSPECTION_STATE_DIR="$RUNNER_TEMP" OPENINSPECTION_LOCAL_PORT=0 bash scripts/run-local-host.sh; then
+            echo 'Launcher accepted invalid port'; exit 1
+          fi
       - name: Confirm inspection data survives a new runtime process
         shell: bash
         run: |
           set -euo pipefail
           # Only the isolated GitHub runner and synthetic E2E database are used.
           # This is not a deploy recipe or a production server configuration.
-          setsid ./node_modules/.bin/wrangler dev -c build/server/wrangler.json --persist-to .wrangler/state --ip 0.0.0.0 --port 8790 --var E2E_EMAIL_SINK:1 --var APP_BASE_URL:http://127.0.0.1:8790 > /tmp/local-runtime-smoke.log 2>&1 &
+          state="$RUNNER_TEMP/openinspection-local-state"
+          mkdir -p "$state"
+          cp -a .wrangler/state/. "$state/"
+          export OPENINSPECTION_RUNTIME_EXPERIMENT=1
+          export OPENINSPECTION_STATE_DIR="$state"
+          export OPENINSPECTION_LOCAL_PORT=8790
+          setsid bash scripts/run-local-host.sh > /tmp/local-runtime-smoke.log 2>&1 &
           worker=$!
           trap 'kill -- -"$worker" 2>/dev/null || true' EXIT
           for attempt in $(seq 1 90); do
@@ -68,3 +87,5 @@ jobs:
           assert.equal(restricted.status, 302, 'Anonymous access must still redirect');
           console.log('Local runtime restart, login, inspection persistence and anonymous route guard passed.');
           JS
+          # A point-in-time estimate, not a cgroup limit or sizing guarantee.
+          ps -s "$worker" -o rss= | awk '{sum += $1} END {if (!NR) exit 1; printf "Private runtime process-group RSS: %.1f MiB\\n", sum/1024}'
