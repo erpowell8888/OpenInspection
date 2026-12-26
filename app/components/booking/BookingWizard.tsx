@@ -6,6 +6,8 @@ import { PropertyStep, ServicesStep, ScheduleStep, ConfirmStep } from "./Booking
 import { BOOKING_DROPDOWN_OBSTACLE_ATTR } from "./PublicAddressAutocomplete";
 import type { useBookingFormState } from "./useBookingFormState";
 import { m } from "~/paraglide/messages";
+import { BookingEstimate } from "./BookingEstimate";
+import { useDisplayLocale } from "~/hooks/useSessionContext";
 
 type BookingFormState = ReturnType<typeof useBookingFormState>;
 
@@ -106,11 +108,19 @@ export function BookingWizard({
     onError: () => { setTurnstileToken(null); setVerifyUnavailable(true); },
   });
 
+  const displayLocale = useDisplayLocale();
   const showInspectorDropdown = inspectorOptions.length > 0;
   const serviceIds = [...selectedServices];
 
   return (
-    <div className="bg-ih-bg-card rounded-lg shadow-ih-card border border-ih-border p-6 md:p-10">
+    <div className={step < 3 ? "grid grid-cols-1 items-start gap-4 lg:grid-cols-3 lg:gap-6" : "mx-auto max-w-2xl"}>
+      {step < 3 && (
+        <div className="min-w-0 lg:col-start-3 lg:row-start-1 lg:sticky lg:top-6">
+          <BookingEstimate services={profile.services} selectedServices={selectedServices} totalPrice={totalPrice}
+            currency={currency} locale={displayLocale} address={address} />
+        </div>
+      )}
+      <div className="min-w-0 rounded-ih-card border border-ih-border bg-ih-bg-card p-4 shadow-ih-card sm:p-6 lg:col-span-2 lg:col-start-1 lg:row-start-1">
       <div className="mb-8 space-y-2">
         <h1 className="text-[28px] font-semibold tracking-tight text-ih-fg-1 leading-tight">
           {m.booking_wizard_heading()}
@@ -131,24 +141,19 @@ export function BookingWizard({
         </div>
       )}
 
-      {/* Step indicator */}
-      <div className="flex items-center gap-1 mb-8">
-        {stepLabels().map((s, i) => (
-          <div key={s} className="flex items-center gap-1 flex-1">
-            <div className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold ${
-              i <= step
-                ? "bg-ih-primary text-ih-primary-fg"
-                : "bg-ih-bg-muted text-ih-fg-2"
-            }`}>{i + 1}</div>
-            <span className={`text-[11px] font-medium hidden sm:inline ${
-              i <= step ? "text-ih-primary-text" : "text-ih-fg-3"
-            }`}>{s}</span>
-            {i < stepLabels().length - 1 && (
-              <div className={`flex-1 h-px mx-1 ${i < step ? "bg-ih-primary" : "bg-ih-bg-muted"}`} />
-            )}
-          </div>
+      {/* The current stage stays labelled on narrow screens, too. */}
+      <ol className="mb-8 grid grid-cols-4 gap-2 border-b border-ih-border pb-4">
+        {stepLabels().map((label, index) => (
+          <li key={label} aria-current={index === step ? "step" : undefined}
+            className="flex min-w-0 flex-col items-center gap-2 text-center sm:flex-row sm:text-left">
+            <span aria-hidden="true" className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+              index === step ? "bg-ih-primary text-ih-primary-fg" :
+              index < step ? "bg-ih-ok-bg text-ih-ok-fg" : "bg-ih-bg-muted text-ih-fg-2"
+            }`}>{index + 1}</span>
+            <span className={`break-words text-xs font-semibold ${index === step ? "text-ih-primary-text" : "text-ih-fg-3"}`}>{label}</span>
+          </li>
         ))}
-      </div>
+      </ol>
 
       {/* Step 0: Property */}
       {step === 0 && (
@@ -291,12 +296,12 @@ export function BookingWizard({
       {!(step === 3 && message?.ok) && (
         <div
           {...{ [BOOKING_DROPDOWN_OBSTACLE_ATTR]: "" }}
-          className="flex items-center justify-between mt-8 pt-6 border-t border-ih-border"
+          className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-ih-border pt-6"
         >
           <button
             onClick={() => step > 0 ? setStep(step - 1) : undefined}
             disabled={step === 0}
-            className="h-9 px-4 rounded-md border border-ih-border text-[13px] font-medium text-ih-fg-3 hover:bg-ih-bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+            className="min-h-11 px-4 rounded-ih-button border border-ih-border text-[13px] font-medium text-ih-fg-3 hover:bg-ih-bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
           >
             {m.common_back()}
           </button>
@@ -306,7 +311,7 @@ export function BookingWizard({
             step === 1 && profile.services.length === 0 ? null : <button
               onClick={() => setStep(step + 1)}
               disabled={!canNext}
-              className="h-9 px-5 rounded-md bg-ih-primary text-ih-primary-fg font-bold text-[13px] hover:bg-ih-primary-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              className="min-h-11 px-5 rounded-ih-button bg-ih-primary text-ih-primary-fg font-bold text-[13px] hover:bg-ih-primary-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >
               {m.common_continue()}
             </button>
@@ -338,7 +343,7 @@ export function BookingWizard({
                   setDepositError(null);
                   handleSubmit();
                 })}
-                className={`h-9 px-5 rounded-md bg-ih-primary text-ih-primary-fg font-bold text-[13px] hover:bg-ih-primary-600 transition-colors ${PENDING_CLASS}`}
+                className={`min-h-11 px-5 rounded-ih-button bg-ih-primary text-ih-primary-fg font-bold text-[13px] hover:bg-ih-primary-600 transition-colors ${PENDING_CLASS}`}
               >
                 {submitting ? m.booking_submitting() : m.booking_wizard_submit()}
               </button>
@@ -346,6 +351,7 @@ export function BookingWizard({
           )}
         </div>
       )}
+      </div>
     </div>
   );
 }
