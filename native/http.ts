@@ -1,3 +1,4 @@
+import {recipient} from './report-email.mjs';
 // Native single-workspace HTTP transport. The Worker routes are not mounted here.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -79,7 +80,7 @@ function inspectInput(data: Record<string, unknown>) {
 const summary = (row: { id: string; propertyAddress: string; date: string; status: string }) =>
     ({ id: row.id, propertyAddress: row.propertyAddress, date: row.date, status: row.status });
 
-export function createNativeServer(engine: Engine, origin: string, options: { now?: () => number; brand?: string; photoDir?: string } = {}) {
+export function createNativeServer(engine: Engine, origin: string, options: { now?: () => number; brand?: string; photoDir?: string; mailer?: null | ((to:string,code:string,active:()=>Promise<boolean>)=>Promise<boolean>) } = {}) {
     const url = new URL(origin);
     if (url.origin !== origin || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname)))) {
         throw new Error('Set an exact HTTPS origin or an HTTP loopback origin');
@@ -219,13 +220,23 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
                 const id=release[1]!, data=await input(req);
                 if(data.action==='revoke'){engine.portal.revoke(id);return send(res,200,releasePage(brand,id,origin,{}));}
                 if(data.action!=='release')throw new RequestError(400);
+                const to=data.notify==='yes'?recipient(data):null;
+                if(data.notify && (!to || !options.mailer))return send(res,400,releasePage(brand,id,origin,{error:'Check that email is enabled and both client email addresses match. No new code was issued.'}));
                 if(pdfBusy)return json(res,429,{error:'Try again shortly'});
                 pdfBusy=true;
+                let result;
                 try{
                     const model=await owner.loadReport(id);
-                    const result=await engine.portal.release(model,data,owner.userId,now(),photoStore,async()=>await session(req)===current);
-                    return send(res,result.error?409:200,releasePage(brand,id,origin,result));
+                    result=await engine.portal.release(model,data,owner.userId,now(),photoStore,async()=>await session(req)===current);
                 }finally{pdfBusy=false;}
+                if(to && result.code && options.mailer){
+                    const code=result.code;
+                    const accepted=await options.mailer(to,code,async()=>await session(req)===current && !!await engine.portal.open(code,now())).catch(()=>false);
+                    const notice=accepted?'Email accepted for '+to+'. Inbox delivery is not yet confirmed.':
+                      'Email unconfirmed. Check delivery and verify access before sharing the code privately.';
+                    return send(res,200,releasePage(brand,id,origin,{code,notice}));
+                }
+                return send(res,result.error?409:200,releasePage(brand,id,origin,result));
             }
             if(reportRoute){
                 if(req.method!=='GET')return json(res,405,{error:'Report preview is read-only'});
@@ -249,7 +260,7 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
                             }
                         }finally{pdfBusy=false;}
                     }
-                    return send(res,200,reportPage(brand,model,{photosEnabled:!!photoStore,controls:engine.portal.controls(model,now())}));
+                    return send(res,200,reportPage(brand,model,{photosEnabled:!!photoStore,controls:engine.portal.controls(model,now(),!!options.mailer)}));
                 }catch(error){
                     if(error instanceof EditorError)return send(res,error.status,editorErrorPage(brand,reportRoute[1]!,error.message));
                     throw error;
