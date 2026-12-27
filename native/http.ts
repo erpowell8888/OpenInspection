@@ -5,6 +5,7 @@ import type { openNativeEngine } from './engine';
 import { readFileSync } from 'node:fs';
 import { loginPage, dashboardPage, formErrorPage } from './workspace.mjs';
 import { editorLink, editorPage, editorErrorPage } from './editor-view.mjs';
+import {portalPage,releasePage} from './portal.mjs';
 import { reportPage } from './report-view.mjs';
 import { createPhotoStore, MAX_UPLOAD_BYTES, PhotoError } from './photos';
 const css = readFileSync(new URL('./workspace.css', import.meta.url), 'utf8');
@@ -156,6 +157,42 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
                 setCookie(res,token,lifespan/1000);
                 return redirect(res,'/');
             }
+            if(path==='/portal'||path.startsWith('/portal/')){
+                const name=secure?'__Host-oi_client':'oi_client';
+                const set=(code:string)=>res.setHeader('Set-Cookie',name+'='+code+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+(code?3600:0)+(secure?'; Secure':''));
+                if(req.method==='POST'&&path==='/portal/exit'){set('');return redirect(res,'/portal');}
+                if(req.method==='POST'&&path==='/portal'){
+                    const code=String((await input(req)).code??'').trim();
+                    if(!await engine.portal.open(code,now()))return send(res,403,portalPage(brand,true));
+                    set(code);return redirect(res,'/portal');
+                }
+                if(req.method!=='GET')return json(res,405,{error:'Read only'});
+                const code=(req.headers.cookie??'').split(';').map(v=>v.trim()).find(v=>v.startsWith(name+'='))?.slice(name.length+1)??'';
+                const copy=await engine.portal.open(code,now());
+                if(!copy){
+                    if(code)set('');
+                    return path==='/portal'?send(res,200,portalPage(brand,!!code)):json(res,404,{error:'Unavailable'});
+                }
+                if(path==='/portal')return send(res,200,reportPage(brand,copy,{client:true,photosEnabled:!!photoStore}));
+                const photo=/^\/portal\/photos\/([a-f0-9-]{36})$/.exec(path);
+                if(photo&&photoStore&&copy.sections.some((s:any)=>s.items.some((i:any)=>i.photos.some((p:any)=>p.id===photo[1])))){
+                    const bytes=await photoStore.read('native-photo/'+photo[1]+'.jpg');
+                    if(!await engine.portal.open(code,now()))return json(res,404,{error:'Unavailable'});
+                    res.writeHead(200,{'Content-Type':'image/jpeg'});res.end(bytes);return;
+                }
+                if(path==='/portal/report.pdf'){
+                    if(pdfBusy)return json(res,429,{error:'Try again shortly'});
+                    pdfBusy=true;
+                    try{
+                        const {renderDraft}=await import('./report-pdf.mjs');
+                        const bytes=await renderDraft(brand,copy,photoStore?async(id:string)=>photoStore.read('native-photo/'+id+'.jpg'):null,true);
+                        if(!await engine.portal.open(code,now()))return json(res,404,{error:'Unavailable'});
+                        res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="inspection-report.pdf"'});
+                        res.end(bytes);return;
+                    }finally{pdfBusy=false;}
+                }
+                return json(res,404,{error:'Unavailable'});
+            }
             const current = await session(req);
             if (!current) {
                 if (req.method === 'GET' && (path === '/'||editorRoute||reportRoute)) return redirect(res,'/login');
@@ -165,6 +202,19 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
                 sessions.delete(cookie(req)); setCookie(res,'',0); return redirect(res,'/login');
             }
             const owner = current.owner;
+            const release=/^\/inspections\/([A-Za-z0-9_-]{1,64})\/release$/.exec(path);
+            if(release&&req.method==='POST'){
+                const id=release[1]!, data=await input(req);
+                if(data.action==='revoke'){engine.portal.revoke(id);return send(res,200,releasePage(brand,id,origin,{}));}
+                if(data.action!=='release')throw new RequestError(400);
+                if(pdfBusy)return json(res,429,{error:'Try again shortly'});
+                pdfBusy=true;
+                try{
+                    const model=await owner.loadReport(id);
+                    const result=await engine.portal.release(model,data,owner.userId,now(),photoStore,async()=>await session(req)===current);
+                    return send(res,result.error?409:200,releasePage(brand,id,origin,result));
+                }finally{pdfBusy=false;}
+            }
             if(reportRoute){
                 if(req.method!=='GET')return json(res,405,{error:'Report preview is read-only'});
                 const {EditorError}=await import('./findings');
@@ -187,7 +237,7 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
                             }
                         }finally{pdfBusy=false;}
                     }
-                    return send(res,200,reportPage(brand,model,{photosEnabled:!!photoStore}));
+                    return send(res,200,reportPage(brand,model,{photosEnabled:!!photoStore,controls:engine.portal.controls(model,now())}));
                 }catch(error){
                     if(error instanceof EditorError)return send(res,error.status,editorErrorPage(brand,reportRoute[1]!,error.message));
                     throw error;
