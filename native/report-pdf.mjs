@@ -5,13 +5,13 @@ const require=createRequire(import.meta.url);
 const {PDFDocument,StandardFonts,rgb}=require('pdf-lib');
 export class ExportError extends Error {}
 const navy=rgb(.06,.11,.19), orange=rgb(.76,.24,.04), muted=rgb(.28,.35,.43), pale=rgb(.88,.91,.94);
-export async function renderDraft(brand,model,readPhoto){
+export async function renderDraft(brand,model,readPhoto,client=false){
     const data=reportData(model,{photosEnabled:!!readPhoto});
     const {inspection,clients,entries,items,supported,rated,concerns,categoryTitle,tone,missingScope}=data;
     if(missingScope)throw new ExportError('This draft includes unsupported items or media. Review the full inspection before export.');
     const pdf=await PDFDocument.create();
     const regular=await pdf.embedFont(StandardFonts.Helvetica), bold=await pdf.embedFont(StandardFonts.HelveticaBold);
-    pdf.setTitle('Inspection report | Owner draft');pdf.setAuthor(brand);
+    pdf.setTitle(client?'Inspection report':'Inspection report | Owner draft');pdf.setAuthor(brand);
     let page,y,total=0;
     function text(value){
         const s=String(value??'').normalize('NFC').replace(/\r\n?/g,'\n').replace(/\t/g,'    ').replace(/\u00a0/g,' ');
@@ -51,9 +51,9 @@ export async function renderDraft(brand,model,readPhoto){
         const names=lines(brand,bold,13,340);
         if(names.length>2)throw new ExportError('Company name is too long for the PDF header.');
         names.forEach((s,i)=>draw(s,92,735-i*15,13,bold));
-        draw('OWNER DRAFT',485,735,10,bold,orange);
+        draw(client?'CLIENT COPY':'OWNER DRAFT',485,735,10,bold,orange);
         rule(706);rule(50);
-        draw('Private review copy  /  Not approved for distribution',48,31,9,regular,muted);
+        draw(client?'Confidential inspection report':'Private review copy  /  Not approved for distribution',48,31,9,regular,muted);
         y=676;
     }
     function room(h){if(y-h<58)next();}
@@ -69,7 +69,7 @@ export async function renderDraft(brand,model,readPhoto){
     if(clients.length)block('Prepared for '+clients.join(', '),12,bold);
     const facts=[inspection.yearBuilt?'Built in '+inspection.yearBuilt:'',inspection.sqft?Number(inspection.sqft).toLocaleString('en-US')+' sq ft':''].filter(Boolean);
     if(facts.length)block(facts.join('     /     '),11,regular,muted);
-    if(model.locked)block('Locked inspection. This preview is not a published snapshot.',11,bold,orange);
+    if(!client&&model.locked)block('Locked inspection. This preview is not a published snapshot.',11,bold,orange);
     block(rated+' of '+supported.length+' checklist items rated. '+entries.length+' recorded concerns.',11,bold);
     room(65);rule(y);y-=30;block('Recorded concerns',19,bold);
     if(!entries.length)block('No concerns are currently included. Review the full checklist and any unrated items.');
