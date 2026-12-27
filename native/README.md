@@ -143,3 +143,14 @@ The default private photo directory is the SQLite filename plus `.photos`; overr
 Open **Report preview** from the owner dashboard or **Preview report** from the saved checklist. The read-only HTML report uses the same canonical primary report result rows as the editor, with stored client names, property facts when present, actual rating labels, included canned comments and custom defects, and private native JPEGs. The recorded concerns summary includes all included defects by category, not a pass/fail assessment or the upstream final publish policy. The viewport adapts to mobile and includes print styling for review; formal PDF export is a separate milestone.
 
 The route `GET /inspections/:id/report` requires the existing owner session and tenant scope; it cannot publish, alter findings or generate a client link. The preview is explicitly not a frozen published document; it does not represent unsupported item types, legacy/multi-unit data, collaborative changes, cloud media or annotation derivatives. A warning identifies known unsupported content. The customer portal, actual publication, final export and payment/agreement gates remain future work. No runtime service, database migration or new dependency was added.
+
+### Home Guard scheduler import (opt-in)
+
+The native server opens a separate scheduler SQLite file read-only once per minute and at startup. Run both apps on the same host with access to the existing disk. A separate Render service cannot use the scheduler disk directly. Never point OI_NATIVE_DB at the scheduler file. Keep HG_SCHEDULER_READ_PATH unset to disable imports.
+
+- HG_SCHEDULER_READ_PATH = absolute path to existing scheduler database
+- HG_IMPORT_FROM = first appointment date to include (YYYY-MM-DD). Older appointments are skipped. Existing links still follow cancellations.
+- HG_SERVICE_TEMPLATES = JSON map of scheduler service IDs to native checklist IDs shown in Templates. Example {"single":"REPLACE_WITH_CHECKLIST_ID"}. An explicit "*" fallback is optional. Missing mappings retry automatically.
+- Requires one active owner. Confirmed rows create primary inspection reports. The appointment panel carries the local Central time, contact information and original itemized quote. Pricing is informational only. Realtor-submitted jobs need the buyer identified separately.
+- Cancellation preserves the inspection record and evidence, revokes native customer access and marks uncompleted appointments cancelled. No reverse synchronization, new calendar invitations, payment actions or customer mail are performed by the bridge. Already linked confirmations do not overwrite subsequent edits.
+- Test first on disposable copies, review dashboard warnings and verify owner, template IDs, date cutoff, billing requirements and backup coverage before activating. Back up the two databases and photo directory together.
