@@ -1,7 +1,8 @@
 // Internal native service composition. Not an HTTP API or session boundary.
+import { schedulerBridge } from './scheduler-bridge.mjs';
 import { portalStore } from './portal.mjs';
 import { drizzle } from 'drizzle-orm/d1';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, isNull } from 'drizzle-orm';
 import * as schema from '../server/lib/db/schema';
 import { createScopedDb } from '../server/lib/db/scoped';
 import { AuthService } from '../server/services/auth.service';
@@ -28,7 +29,29 @@ export function openNativeEngine(file: string, migrationDir: string, tenantId: s
         return new InspectionService(binding,undefined,sdb);
     };
     const portal=portalStore(native.db,tenantId,async(id:string)=>(await publisher()).resolveReleaseGate(id,tenantId),async(id:string)=>(await publisher()).computePublishReadiness(id,tenantId));
+    const scheduler=schedulerBridge(native.db,tenantId,async(id:string,data:any)=>{
+        const owners=await db.select({id:schema.users.id}).from(schema.users)
+            .innerJoin(schema.tenants,eq(schema.tenants.id,schema.users.tenantId))
+            .where(and(eq(schema.users.tenantId,tenantId),eq(schema.users.role,ROLE.OWNER),eq(schema.tenants.status,'active'),isNull(schema.users.deletedAt))).limit(2);
+        if(owners.length!==1)throw Error('Exactly one workspace owner required');
+        const {InspectionCoreService}=await import('../server/services/inspection/inspection-core.service');
+        const core=new InspectionCoreService(binding,undefined,sdb);
+        const d=data.details;
+        const input={id,date:data.date,propertyAddress:data.address,templateId:data.templateId,inspectorId:owners[0]!.id,
+            clientName:d.role==='Realtor'?'Client to be confirmed':d.name,
+            ...(d.role==='Realtor'?{}:{clientEmail:d.email}),
+            addressStreet:d.address,addressCity:d.city,addressState:d.state,addressZip:d.zip};
+        const existing=await db.select().from(schema.inspections).where(and(eq(schema.inspections.id,id),eq(schema.inspections.tenantId,tenantId))).get();
+        if(!existing)await core.createInspection(tenantId,input);
+        else{
+            if(existing.deletedAt||existing.templateId!==data.templateId||existing.propertyAddress!==data.address||existing.status!=='requested')throw Error('Inspection conflict');
+            const report=await db.select({id:schema.reports.id}).from(schema.reports).where(and(eq(schema.reports.tenantId,tenantId),eq(schema.reports.inspectionId,id),eq(schema.reports.kind,'primary'))).get();
+            if(!report)await core.completeInterruptedCreate(tenantId,existing,input);
+        }
+        await (await findings()).load(id);
+    },portal);
     return {
+        scheduler,
         portal,
         // Internal setup/testing access; never return this object to a client.
         db,
