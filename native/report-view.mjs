@@ -7,16 +7,16 @@ export const reportLink=id=>'/inspections/'+enc(id)+'/report';
 const words={safety:'Safety concern',recommendation:'Recommendation',maintenance:'Maintenance'};
 const label=value=>typeof value==='string'?value:'';
 const paragraph=value=>'<p class="report-prose">'+esc(value)+'</p>';
-const dateLabel=value=>{
+export const dateLabel=value=>{
     const day=String(value??'').slice(0,10);
     if(!/^\d{4}-\d{2}-\d{2}$/.test(day)) return 'Not recorded';
     const d=new Date(day+'T12:00:00Z');
     return Number.isNaN(d.getTime())?'Not recorded':new Intl.DateTimeFormat('en-US',{month:'long',day:'numeric',year:'numeric',timeZone:'UTC'}).format(d);
 };
-export function reportPage(brand,model,{photosEnabled=false}={}){
+export function reportData(model,{photosEnabled=false}={}){
     const {inspection,sections,clients=[],categories=[]}=model;
     const categoryNames=new Map(categories.map(c=>[c.id,c.name]));
-    const categoryTitle=category=>words[category]??categoryNames.get(category)??'Other concern';
+    const categoryTitle=category=>(Object.hasOwn(words,category)?words[category]:undefined)??categoryNames.get(category)??'Other concern';
     const tone=category=>['safety','recommendation','maintenance'].includes(category)?category:'other';
     const items=sections.flatMap((section,si)=>section.items.map((item,ii)=>({section,item,si,ii,anchor:'finding-'+si+'-'+ii})));
     const supported=items.filter(x=>x.item.type==='rich'&&!x.item.legacy);
@@ -31,6 +31,10 @@ export function reportPage(brand,model,{photosEnabled=false}={}){
     const photosCount=supported.reduce((n,x)=>n+x.item.photos.length,0);
     const extraMedia=supported.some(x=>x.item.unsupportedMedia||x.item.comments.some(c=>c.included&&c.extraMedia)||x.item.custom.some(c=>c&&c.included===true&&Array.isArray(c.photos)&&c.photos.length));
     const missingScope=unavailable>0||model.unmappedResults>0||model.collaborative||extraMedia||(!photosEnabled&&photosCount>0);
+    return {inspection,sections,clients,categoryTitle,tone,items,supported,rated,concerns,entries,counts,photosCount,missingScope};
+}
+export function reportPage(brand,model,{photosEnabled=false}={}){
+    const {inspection,sections,clients,categoryTitle,tone,items,supported,rated,concerns,entries,counts,photosCount,missingScope}=reportData(model,{photosEnabled});
     const nav='<nav class="report-nav" aria-label="Report contents"><h2>Contents</h2><a href="#overview">Overview</a><a href="#concerns">Recorded concerns <small>'+entries.length+'</small></a>'+sections.map((s,i)=>'<a href="#section-'+i+'">'+esc(s.title)+' <small>'+s.items.length+'</small></a>').join('')+'</nav>';
     const summary=entries.length?'<ul class="report-summary-list">'+entries.slice().sort((a,b)=>{
         const order=['safety','recommendation','maintenance','other'];return order.indexOf(tone(a.defect.category))-order.indexOf(tone(b.defect.category));
@@ -56,7 +60,7 @@ export function reportPage(brand,model,{photosEnabled=false}={}){
     const facts=[['Inspection date',dateLabel(inspection.date)],['Prepared for',clients.length?clients.join(', '):'Not recorded']];
     if(Number.isFinite(inspection.yearBuilt))facts.push(['Year built',String(inspection.yearBuilt)]);
     if(Number.isFinite(inspection.sqft))facts.push(['Square footage',new Intl.NumberFormat('en-US').format(inspection.sqft)+' sq ft']);
-    const header='<div class="report-toolbar"><a class="secondary" href="/">All inspections</a><a class="primary" href="'+esc(editorLink(inspection.id))+'">Back to checklist</a></div><section class="report-cover" id="overview"><div class="report-cover-brand"><img src="/brand.svg" alt="" width="52" height="52"><span>'+esc(brand)+'</span></div><p class="report-kicker">Property inspection report</p><h1>'+esc(inspection.propertyAddress)+'</h1><dl class="report-facts">'+facts.map(([k,v])=>'<div><dt>'+esc(k)+'</dt><dd>'+esc(v)+'</dd></div>').join('')+'</dl><p class="report-draft">Owner preview · Not a published or approved report</p></section>';
+    const header='<div class="report-toolbar"><a class="secondary" href="/">All inspections</a><a class="primary" href="'+esc(reportLink(inspection.id))+'.pdf">Download draft PDF</a><a class="secondary" href="'+esc(editorLink(inspection.id))+'">Back to checklist</a></div><section class="report-cover" id="overview"><div class="report-cover-brand"><img src="/brand.svg" alt="" width="52" height="52"><span>'+esc(brand)+'</span></div><p class="report-kicker">Property inspection report</p><h1>'+esc(inspection.propertyAddress)+'</h1><dl class="report-facts">'+facts.map(([k,v])=>'<div><dt>'+esc(k)+'</dt><dd>'+esc(v)+'</dd></div>').join('')+'</dl><p class="report-draft">Owner preview · Not a published or approved report</p></section>';
     const warnings='<div class="report-review"><strong>'+rated+' of '+supported.length+' supported items rated.</strong> Review all sections, limitations and photos before considering publication.'+(model.locked?' This record is locked; the preview is not the frozen published document.':'')+(missingScope?' <strong>Some content cannot be rendered here.</strong> Non-rich or legacy findings, non-native/edited media, collaborative changes and other units may require the full inspection renderer.':'')+'</div>';
     const stats='<div class="report-stats">'+[['safety','Safety concerns'],['recommendation','Recommendations'],['maintenance','Maintenance'],['other','Other concerns']].map(([k,v])=>'<div class="report-stat '+k+'"><strong>'+counts[k]+'</strong><span>'+v+'</span></div>').join('')+'</div>';
     const sectionsHtml=sections.map((s,i)=>'<section class="report-section" id="section-'+i+'"><div class="report-section-head"><h2>'+esc(s.title)+'</h2><a href="#overview">Back to overview</a></div>'+items.filter(x=>x.si===i).map(detail).join('')+'</section>').join('');
