@@ -5,6 +5,7 @@ import type { openNativeEngine } from './engine';
 import { readFileSync } from 'node:fs';
 import { loginPage, dashboardPage, formErrorPage } from './workspace.mjs';
 import { editorLink, editorPage, editorErrorPage } from './editor-view.mjs';
+import { reportPage } from './report-view.mjs';
 import { createPhotoStore, MAX_UPLOAD_BYTES, PhotoError } from './photos';
 const css = readFileSync(new URL('./workspace.css', import.meta.url), 'utf8');
 const brandMark = readFileSync(new URL('./brand.svg', import.meta.url), 'utf8');
@@ -123,6 +124,7 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
             // Only the dashboard supports query parameters. Other paths remain exact.
             const dashboard = raw === '/' || raw.startsWith('/?');
             const editorRoute = /^\/inspections\/([A-Za-z0-9_-]{1,64})\/edit(?:\?([^#]*))?$/.exec(raw);
+            const reportRoute=/^\/inspections\/([A-Za-z0-9_-]{1,64})\/report$/.exec(raw);
             const photoRoute=/^\/inspections\/([A-Za-z0-9_-]{1,64})\/photos(?:\/(edit|[a-f0-9-]{36}))?$/.exec(raw);
             const path = dashboard ? '/' : raw;
             const query = new URLSearchParams(dashboard ? raw.slice(2) : editorRoute?.[2]??'');
@@ -156,13 +158,24 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
             }
             const current = await session(req);
             if (!current) {
-                if (req.method === 'GET' && (path === '/'||editorRoute)) return redirect(res,'/login');
+                if (req.method === 'GET' && (path === '/'||editorRoute||reportRoute)) return redirect(res,'/login');
                 return json(res,401,{error:'Sign in required'});
             }
             if (req.method === 'POST' && path === '/logout') {
                 sessions.delete(cookie(req)); setCookie(res,'',0); return redirect(res,'/login');
             }
             const owner = current.owner;
+            if(reportRoute){
+                if(req.method!=='GET')return json(res,405,{error:'Report preview is read-only'});
+                const {EditorError}=await import('./findings');
+                try{
+                    const model=await owner.loadReport(reportRoute[1]!);
+                    return send(res,200,reportPage(brand,model,{photosEnabled:!!photoStore}));
+                }catch(error){
+                    if(error instanceof EditorError)return send(res,error.status,editorErrorPage(brand,reportRoute[1]!,error.message));
+                    throw error;
+                }
+            }
             if(photoRoute) {
                 if(!photoStore)return json(res,404,{error:'Photo storage is not configured'});
                 const id=photoRoute[1]!, action=photoRoute[2];
