@@ -361,3 +361,44 @@ test('client release is frozen, scoped, gated, replaceable, expiring and revocab
     const last=await getCode();advance(8*86400000);
     assert.equal((await login(last)).status,403);
 }));
+
+test('confirmed scheduler bookings import once, retry after a missing template, survive restart and follow cancellation',()=>fixture(async({engine,call,file})=>{
+    const {DatabaseSync}=await import('node:sqlite');
+    const path=file+'.scheduler';
+    const source=new DatabaseSync(path);
+    try{
+        source.exec('CREATE TABLE bookings(id TEXT PRIMARY KEY,date TEXT,time TEXT,status TEXT,details TEXT,quote TEXT,created TEXT)');
+        const cookie=pair((await call('/login',{form:{email,password}})).cookie);
+        const t=await call('/api/native/templates',{cookie,body:template});
+        const templateId=JSON.parse(t.body).id;
+        const details={address:'101 Sample St',city:'Bettendorf',state:'IA',zip:'52722',service:'single',sqft:2450,year:1998,role:'Buyer / homeowner',name:'Example Buyer',email:'buyer@example.invalid',phone:'555-0100',notes:'Private <script>note</script>'};
+        const quote={lines:[{label:'Home inspection',fee:450},{label:'Photo discount',fee:-50}],total:400};
+        const add=(id:string,date:string,status:string)=>source.prepare('INSERT INTO bookings VALUES(?,?,?,?,?,?,?)').run(id,date,'10:00',status,JSON.stringify(details),JSON.stringify(quote),'2026-12-25');
+        add('aaaaaaaaaaaaaaaaaaaa','2027-01-05','Pending');
+        add('bbbbbbbbbbbbbbbbbbbb','2026-12-20','Confirmed');
+        add('cccccccccccccccccccc','2027-01-06','Cancelled');
+        const config={path,from:'2027-01-01',templates:{single:templateId}};
+        assert.equal((await engine.scheduler.sync(config)).created,0);
+        source.exec("UPDATE bookings SET status='Confirmed' WHERE status='Pending'");
+        assert.equal((await engine.scheduler.sync({...config,templates:{}})).failed,1);
+        const [a,b]=await Promise.all([engine.scheduler.sync(config),engine.scheduler.sync(config)]);
+        assert.equal(a.created,1,JSON.stringify(a));assert.equal(b.created,1);
+        const rows=await engine.db.select().from(schema.inspections);
+        assert.equal(rows.length,1);const row=rows[0]!;
+        assert.equal(row.status,'confirmed');assert.equal(row.date,'2027-01-05');assert.equal(row.sqft,2450);assert.equal(row.yearBuilt,1998);
+        assert.equal(row.propertyAddress,'101 Sample St, Bettendorf, IA 52722');
+        assert.equal((await engine.db.select().from(schema.reports)).length,1);
+        const editor=await call('/inspections/'+row.id+'/edit',{cookie});
+        for(const value of ['10:00 CT','Photo discount','$400.00','Private &lt;script&gt;note','Example Buyer'])assert.ok(editor.body.includes(value),value);
+        assert.doesNotMatch((await call('/inspections/'+row.id+'/report',{cookie})).body,/Private &lt;script&gt;note|555-0100/);
+        const reopened=openNativeEngine(file,migrations,'preview');
+        try{assert.equal((await reopened.scheduler.sync(config)).created,0);}finally{reopened.close();}
+        assert.equal((await engine.db.select().from(schema.inspections)).length,1);
+        assert.equal(source.prepare("SELECT count(*) AS n FROM bookings WHERE status='Confirmed'").get()!.n,2);
+        source.exec("UPDATE bookings SET status='Cancelled' WHERE id='aaaaaaaaaaaaaaaaaaaa'");
+        assert.equal((await engine.scheduler.sync(config)).cancelled,1);
+        assert.equal((await engine.db.select().from(schema.inspections))[0]!.status,'cancelled');
+        assert.equal((await engine.db.select().from(schema.reports)).length,1);
+        assert.equal((await engine.scheduler.sync(config)).cancelled,0);
+    }finally{source.close();}
+}));
