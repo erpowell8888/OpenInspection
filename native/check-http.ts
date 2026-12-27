@@ -189,7 +189,7 @@ test('native field editor saves canonical ratings, reusable and custom defects, 
     await engine.db.insert(schema.tenants).values({id:'other',slug:'other',status:'active',createdAt:new Date()});
     await engine.db.insert(schema.users).values({id:'other-owner',tenantId:'other',email:'other@example.invalid',role:ROLE.OWNER,passwordHash:await hashPassword(password),createdAt:new Date()});
     const foreign=openNativeEngine(file,migrations,'other');
-    try {const owner=await foreign.authenticateOwner('other@example.invalid',password);await assert.rejects(owner.loadFindings('field-job'));await assert.rejects(owner.saveFinding('field-job',form,async()=>true));}finally{foreign.close();}
+    try {const owner=await foreign.authenticateOwner('other@example.invalid',password);await assert.rejects(owner.loadFindings('field-job'));await assert.rejects(owner.loadReport('field-job'));await assert.rejects(owner.saveFinding('field-job',form,async()=>true));}finally{foreign.close();}
     await engine.db.update(schema.inspections).set({reportStatus:REPORT_STATUS.PUBLISHED}).where(eq(schema.inspections.id,'field-job'));
     await engine.db.update(schema.reports).set({status:REPORT_STATUS.PUBLISHED,publishedAt:new Date()}).where(eq(schema.reports.inspectionId,'field-job'));
     const locked=await call(path,{cookie});assert.equal(locked.status,200,locked.body);assert.match(locked.body,/read-only/);
@@ -232,11 +232,61 @@ test('private photo upload, captions, resizing, metadata removal, scope, stale e
     const current=await call(edit,{cookie});assert.match(current.body,/Saved after photo/);assert.match(current.body,/Updated caption/);
     const reopened=openNativeEngine(file,migrations,'preview');
     try{const owner=await reopened.authenticateOwner(email,password);assert.equal(await owner.findPhoto('photo-job',photoId),'native-photo/'+photoId+'.jpg');}finally{reopened.close();}
+    const photoReport=await call('/inspections/photo-job/report',{cookie});
+    assert.equal(photoReport.status,200,photoReport.body);
+    assert.match(photoReport.body,/Updated caption/);
+    assert.ok(photoReport.body.includes('src="'+url+'"'));
+    assert.match(photoReport.body,/Saved after photo/);
     const removed=await call(base+'/edit',{cookie,form:{...fields,version:version(current.body),photoId,operation:'remove'}});assert.equal(removed.status,303,removed.body);
     assert.equal((await call(url,{cookie})).status,404);
+    assert.doesNotMatch((await call('/inspections/photo-job/report',{cookie})).body,/Updated caption/);
     assert.ok(existsSync(join(file+'.photos',photoId+'.jpg')));
     await engine.db.update(schema.inspections).set({reportStatus:REPORT_STATUS.PUBLISHED}).where(eq(schema.inspections.id,'photo-job'));
     await engine.db.update(schema.reports).set({status:REPORT_STATUS.PUBLISHED,publishedAt:new Date()}).where(eq(schema.reports.inspectionId,'photo-job'));
     const locked=await call(edit,{cookie});assert.doesNotMatch(locked.body,/capture="environment"/);
     assert.equal((await call(base,{cookie,multipart:{fields:{...fields,version:version(current.body)},bytes}})).status,409);
+}));
+
+test('owner report preview uses canonical included findings, client metadata, and stays read-only',()=>fixture(async({call,engine})=>{
+    const cookie=pair((await call('/login',{form:{email,password}})).cookie);
+    const t=await call('/api/native/templates',{cookie,body:{name:'Report sample',schema:{schemaVersion:2,sections:[
+        {id:'roofing',title:'Roofing',items:[
+            {id:'cover',label:'Roof covering',type:'rich',ratingOptions:['Inspected','Repair'],ratingCustom:{defectOptions:['Repair']},tabs:{
+                information:[{id:'info',title:'Visible roof',comment:'Viewed from eaves',default:false}],
+                limitations:[{id:'limit',title:'Access limitation',comment:'No attic access',default:false}],
+                defects:[{id:'d1',title:'Loose flashing',category:'recommendation',location:'West side',comment:'Secure loose flashing',photos:[],default:false},{id:'d2',title:'Excluded item',category:'maintenance',location:'',comment:'Hidden excluded narrative',photos:[],default:false}]}},
+            {id:'drainage',label:'Drainage',type:'rich',ratingOptions:['Inspected','Repair'],tabs:{information:[],limitations:[],defects:[]}}
+        ]}
+    ]}}});
+    assert.equal(t.status,201,t.body);
+    const result=await call('/api/native/inspections',{cookie,body:{id:'report-job',propertyAddress:'123 <script>test</script> Avenue',clientName:'Synthetic Client',templateId:JSON.parse(t.body).id,date:'2027-01-05T12:00:00Z'}});
+    assert.equal(result.status,201,result.body);
+    const now=new Date();
+    await engine.db.insert(schema.contactRoleProfiles).values({id:'preview-client-role',tenantId:'preview',key:'preview-report-client',kind:'client',label:'Report Client',createdAt:now,updatedAt:now});
+    await engine.db.insert(schema.contacts).values({id:'preview-client',tenantId:'preview',name:'Report Test Buyer',createdAt:now});
+    await engine.db.insert(schema.inspectionPeople).values({id:'preview-client-join',tenantId:'preview',inspectionId:'report-job',contactId:'preview-client',roleProfileId:'preview-client-role',createdAt:now});
+    await engine.db.insert(schema.tenants).values({id:'foreign-report',slug:'foreign-report',status:'active',createdAt:now});
+    await engine.db.insert(schema.contacts).values({id:'foreign-client',tenantId:'foreign-report',name:'Foreign Client Secret',createdAt:now});
+    await engine.db.insert(schema.inspectionPeople).values({id:'foreign-client-join',tenantId:'preview',inspectionId:'report-job',contactId:'foreign-client',roleProfileId:'preview-client-role',createdAt:now});
+    await engine.db.update(schema.inspections).set({yearBuilt:1998,sqft:2450}).where(eq(schema.inspections.id,'report-job'));
+    const path='/inspections/report-job/report', edit='/inspections/report-job/edit';
+    assert.equal((await call(path)).location,'/login');
+    assert.equal((await call('/inspections/absent/report',{cookie})).status,404);
+    assert.equal((await call(path,{cookie,method:'POST'})).status,405);
+    const dashboard=await call('/',{cookie});assert.match(dashboard.body,/href="\/inspections\/report-job\/report"/);
+    const first=await call(edit,{cookie});assert.match(first.body,/Preview report/);
+    const version=first.body.match(/name="version" value="([a-f0-9]{64})"/)?.[1];assert.ok(version);
+    const form={section:'roofing',item:'cover',version,rating:'Repair',notes:'Recorded <script>note</script>',c_0:'include',c_1:'include',c_2:'include',c_3:'exclude',defectTitle:'Exposed wiring',defectComment:'Consult a qualified electrician',defectCategory:'safety',defectLocation:'Utility area'};
+    const saved=await call(edit,{cookie,form});assert.equal(saved.status,303,saved.body);
+    const before=await engine.db.select().from(schema.inspectionResults);
+    const report=await call(path,{cookie});
+    assert.equal(report.status,200,report.body);assert.equal(report.headers['cache-control'],'no-store');
+    for(const value of ['Owner preview','Roofing','Report Test Buyer','1998','2,450','January 5, 2027','1 of 2 supported items rated','Loose flashing','West side','Exposed wiring','Utility area','Consult a qualified electrician','Visible roof','Access limitation','Not rated','Recorded &lt;script&gt;note&lt;/script&gt;','href="#finding-0-0"'])assert.ok(report.body.includes(value),value);
+    assert.doesNotMatch(report.body,/Foreign Client Secret|Hidden excluded narrative|Excluded item|<script>/);
+    assert.deepEqual(await engine.db.select().from(schema.inspectionResults),before);
+    const reports=await engine.db.select().from(schema.reports);
+    assert.equal(reports[0]!.status,REPORT_STATUS.IN_PROGRESS);
+    await engine.db.update(schema.inspections).set({reportStatus:REPORT_STATUS.PUBLISHED}).where(eq(schema.inspections.id,'report-job'));
+    await engine.db.update(schema.reports).set({status:REPORT_STATUS.PUBLISHED,publishedAt:now}).where(eq(schema.reports.inspectionId,'report-job'));
+    assert.match((await call(path,{cookie})).body,/not the frozen published document/);
 }));
