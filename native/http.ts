@@ -84,7 +84,7 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
     if (brand.length > 100) throw new Error('Brand name too long');
     const sessions = new Map<string, Session>();
     const photoStore=options.photoDir?createPhotoStore(options.photoDir):null;
-    let uploadBusy=false;
+    let uploadBusy=false, pdfBusy=false;
     let loginWindow = 0, attempts = 0;
     function cookie(req: IncomingMessage) {
         const values = (req.headers.cookie ?? '').split(';').map(s=>s.trim()).filter(s=>s.startsWith(cookieName+'='));
@@ -124,7 +124,7 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
             // Only the dashboard supports query parameters. Other paths remain exact.
             const dashboard = raw === '/' || raw.startsWith('/?');
             const editorRoute = /^\/inspections\/([A-Za-z0-9_-]{1,64})\/edit(?:\?([^#]*))?$/.exec(raw);
-            const reportRoute=/^\/inspections\/([A-Za-z0-9_-]{1,64})\/report$/.exec(raw);
+            const reportRoute=/^\/inspections\/([A-Za-z0-9_-]{1,64})\/report(\.pdf)?$/.exec(raw);
             const photoRoute=/^\/inspections\/([A-Za-z0-9_-]{1,64})\/photos(?:\/(edit|[a-f0-9-]{36}))?$/.exec(raw);
             const path = dashboard ? '/' : raw;
             const query = new URLSearchParams(dashboard ? raw.slice(2) : editorRoute?.[2]??'');
@@ -170,6 +170,23 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
                 const {EditorError}=await import('./findings');
                 try{
                     const model=await owner.loadReport(reportRoute[1]!);
+                    if(reportRoute[2]){
+                        if(pdfBusy)return json(res,429,{error:'Another report is being generated. Please retry shortly.'});
+                        pdfBusy=true;
+                        try{
+                            const {renderDraft,ExportError}=await import('./report-pdf.mjs');
+                            try{
+                                const bytes=await renderDraft(brand,model,photoStore?async(id:string)=>photoStore.read('native-photo/'+id+'.jpg'):null);
+                                if(await session(req)!==current)return json(res,401,{error:'Sign in required'});
+                                res.writeHead(200,{'Content-Type':'application/pdf','Content-Length':bytes.length,
+                                    'Content-Disposition':'attachment; filename="inspection-'+reportRoute[1]+'-draft.pdf"'});
+                                res.end(bytes);return;
+                            }catch(error){
+                                if(error instanceof ExportError)return json(res,422,{error:error.message});
+                                throw error;
+                            }
+                        }finally{pdfBusy=false;}
+                    }
                     return send(res,200,reportPage(brand,model,{photosEnabled:!!photoStore}));
                 }catch(error){
                     if(error instanceof EditorError)return send(res,error.status,editorErrorPage(brand,reportRoute[1]!,error.message));
