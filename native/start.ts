@@ -42,7 +42,22 @@ async function main() {
         const server=createNativeServer(engine,OI_NATIVE_ORIGIN,{brand:process.env.OI_NATIVE_BRAND_NAME,photoDir:resolve(process.env.OI_NATIVE_PHOTO_DIR??OI_NATIVE_DB+'.photos')});
         server.on('error',()=>{console.error('Native HTTP listener failed');engine.close();process.exitCode=1;});
         server.listen(port,host,()=>console.log('Native inspection HTTP server listening'));
-        const stop=()=>server.close(()=>engine.close());
+        const path=process.env.HG_SCHEDULER_READ_PATH;
+        let timer:ReturnType<typeof setInterval>|undefined;
+        if(path){
+            const tick=async()=>{
+                try{
+                    const result=await engine.scheduler.sync({path,from:process.env.HG_IMPORT_FROM,templates:JSON.parse(process.env.HG_SERVICE_TEMPLATES||'{}')});
+                    if(result.failed||result.created||result.cancelled)console.log('Scheduler sync counts',result);
+                }catch{console.error('Scheduler import unavailable. Verify read path, cutoff and service mapping.');}
+            };
+            void tick();
+            timer=setInterval(tick,60000);
+        }
+        const stop=()=>{
+            if(timer)clearInterval(timer);
+            server.close(async()=>{try{await engine.scheduler.wait();}catch{}finally{engine.close();}});
+        };
         process.once('SIGINT',stop);process.once('SIGTERM',stop);
     } catch(error) {engine.close();throw error;}
 }
