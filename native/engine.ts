@@ -1,4 +1,5 @@
 // Internal native service composition. Not an HTTP API or session boundary.
+import { portalStore } from './portal.mjs';
 import { drizzle } from 'drizzle-orm/d1';
 import { eq, and } from 'drizzle-orm';
 import * as schema from '../server/lib/db/schema';
@@ -22,7 +23,13 @@ export function openNativeEngine(file: string, migrationDir: string, tenantId: s
     const sdb = createScopedDb(db, tenantId);
     let findingEditor: Promise<ReturnType<typeof import('./findings')['createFindingEditor']>> | undefined;
     const findings = () => findingEditor ??= import('./findings').then(m=>m.createFindingEditor(db,binding,tenantId));
+    const publisher=async()=>{
+        const {InspectionService}=await import('../server/services/inspection.service');
+        return new InspectionService(binding,undefined,sdb);
+    };
+    const portal=portalStore(native.db,tenantId,async(id:string)=>(await publisher()).resolveReleaseGate(id,tenantId),async(id:string)=>(await publisher()).computePublishReadiness(id,tenantId));
     return {
+        portal,
         // Internal setup/testing access; never return this object to a client.
         db,
         close: native.close,
