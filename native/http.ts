@@ -8,6 +8,12 @@ import { editorLink, editorPage, editorErrorPage } from './editor-view.mjs';
 import {portalPage,releasePage} from './portal.mjs';
 import { reportPage } from './report-view.mjs';
 import { createPhotoStore, MAX_UPLOAD_BYTES, PhotoError } from './photos';
+const fieldAssets=new Map(['index.html','field.js','worker.js','field.css'].map(name=>[name,readFileSync(new URL('./field/'+name,import.meta.url),'utf8')]));
+function fieldItem(i:any){
+    if(!i)throw new Error('Missing saved item');
+    const {id,label,rating,notes,levels,comments,version,editable,photos,custom}=i;
+    return {id,label,rating,notes,levels,comments,version,editable,photos,custom:custom.filter((d:any)=>d?.included===true).map((d:any)=>d.title)};
+}
 const css = readFileSync(new URL('./workspace.css', import.meta.url), 'utf8');
 const brandMark = readFileSync(new URL('./brand.svg', import.meta.url), 'utf8');
 
@@ -123,6 +129,12 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
         try {
             const raw = req.url ?? '';
             // Only the dashboard supports query parameters. Other paths remain exact.
+            if(req.method==='GET'&&req.headers.host===url.host&&raw.startsWith('/field/')){
+                const name=raw.slice(7)||'index.html';
+                if(!fieldAssets.has(name))return json(res,404,{error:'Missing field asset'});
+                res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; worker-src 'self'; img-src 'self' blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'");
+                return send(res,200,fieldAssets.get(name)!,name.endsWith('.js')?'text/javascript; charset=utf-8':name.endsWith('.css')?'text/css; charset=utf-8':'text/html; charset=utf-8');
+            }
             const dashboard = raw === '/' || raw.startsWith('/?');
             const editorRoute = /^\/inspections\/([A-Za-z0-9_-]{1,64})\/edit(?:\?([^#]*))?$/.exec(raw);
             const reportRoute=/^\/inspections\/([A-Za-z0-9_-]{1,64})\/report(\.pdf)?$/.exec(raw);
@@ -277,6 +289,35 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
                     if(req.method==='GET')return json(res,status,{error:message});
                     return send(res,status,editorErrorPage(brand,id,message,draft));
                 } finally {if(held)uploadBusy=false;}
+            }
+            const field=/^\/api\/native\/field\/([A-Za-z0-9_-]{1,64})$/.exec(path);
+            if(field){
+                const id=field[1]!;
+                const {EditorError}=await import('./findings');
+                let held=false;
+                try{
+                    if(req.method==='GET'){
+                        const m=await owner.loadFindings(id);
+                        if(m.locked)return json(res,409,{error:'Inspection locked'});
+                        return json(res,200,{id,owner:owner.userId,address:m.inspection.propertyAddress,photosEnabled:!!photoStore,
+                            items:m.sections.flatMap(s=>s.items.filter(i=>i.editable).map(i=>({...fieldItem(i),section:s.id,group:s.title})))});
+                    }
+                    if(req.headers['x-field-owner']!==owner.userId)return json(res,403,{error:'Sign in with the original account'});
+                    const allowed=async()=>await session(req)===current;
+                    if(req.headers['content-type']?.startsWith('multipart/form-data')){
+                        if(!photoStore||uploadBusy)return json(res,429,{error:'Photo storage busy or unavailable'});
+                        held=true;uploadBusy=true;
+                        const upload=await photoInput(req);
+                        const saved=await owner.changePhoto(id,upload.fields,allowed,async()=>photoStore.save(await photoStore.normalize(upload.bytes)));
+                        return json(res,200,fieldItem(saved));
+                    }
+                    const saved=await owner.saveFinding(id,await input(req),allowed);
+                    return json(res,200,fieldItem(saved));
+                }catch(error){
+                    req.resume();
+                    if(error instanceof EditorError||error instanceof PhotoError)return json(res,error.status,{error:error.message});
+                    throw error;
+                }finally{if(held)uploadBusy=false;}
             }
             if(editorRoute) {
                 const id=editorRoute[1]!;
