@@ -35,7 +35,7 @@ export function createFindingEditor(db:DrizzleDB,binding:D1Database,tenantId:str
     let queue:Promise<unknown>=Promise.resolve();
     async function load(id:string) {
         const inspection=await db.select({id:schema.inspections.id,propertyAddress:schema.inspections.propertyAddress,date:schema.inspections.date,
-            reportStatus:schema.inspections.reportStatus,yearBuilt:schema.inspections.yearBuilt,sqft:schema.inspections.sqft,templateSnapshot:schema.inspections.templateSnapshot})
+            status:schema.inspections.status,reportStatus:schema.inspections.reportStatus,yearBuilt:schema.inspections.yearBuilt,sqft:schema.inspections.sqft,templateSnapshot:schema.inspections.templateSnapshot})
             .from(schema.inspections).where(and(eq(schema.inspections.id,id),eq(schema.inspections.tenantId,tenantId))).get();
         if(!inspection) throw new EditorError(404,'Inspection not found');
         const {report,row}=await resolveAddressedResultsRow(db,tenantId,id);
@@ -44,7 +44,7 @@ export function createFindingEditor(db:DrizzleDB,binding:D1Database,tenantId:str
             .where(and(eq(schema.reports.id,report.id),eq(schema.reports.tenantId,tenantId))).get();
         const collab=await db.select({id:schema.inspectionResults.id}).from(schema.inspectionResults)
             .where(and(eq(schema.inspectionResults.id,row.id),eq(schema.inspectionResults.tenantId,tenantId),isNotNull(schema.inspectionResults.ydocState))).get();
-        const locked=!!collab||!reportState||!!reportState.publishedAt||inspection.reportStatus!==REPORT_STATUS.IN_PROGRESS
+        const locked=inspection.status==='cancelled'||!!collab||!reportState||!!reportState.publishedAt||inspection.reportStatus!==REPORT_STATUS.IN_PROGRESS
             ||reportState.status!==REPORT_STATUS.IN_PROGRESS||await isReportContentLocked(db,tenantId,id,report.id);
         const raw=typeof inspection.templateSnapshot==='string'?JSON.parse(inspection.templateSnapshot):inspection.templateSnapshot;
         const parsed=TemplateSchemaV2Schema.safeParse(raw);
@@ -120,6 +120,7 @@ export function createFindingEditor(db:DrizzleDB,binding:D1Database,tenantId:str
             // Original OpenInspection result writer merges into the primary report,
             // sanitizes defect state and preserves other item entries.
             await writer.updateResults(id,tenantId,{[item.key]:next});
+            return (await load(id)).sections.find(s=>s.id===section!.id)?.items.find(i=>i.id===item.id);
         });
         queue=pending.catch(()=>{});
         return pending;
@@ -153,6 +154,7 @@ export function createFindingEditor(db:DrizzleDB,binding:D1Database,tenantId:str
             // database write fails, the new unreferenced file is private; do
             // not delete it on an ambiguous write outcome.
             await writer.updateResults(id,tenantId,{[item.key]:{...item.current,photos,_lastWriter:userId,_lastWriteAt:Math.floor(Date.now()/1000)}});
+            return (await load(id)).sections.find(s=>s.id===section!.id)?.items.find(i=>i.id===item.id);
         });
         queue=pending.catch(()=>{});
         return pending;
