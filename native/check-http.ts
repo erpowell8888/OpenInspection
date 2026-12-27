@@ -237,6 +237,11 @@ test('private photo upload, captions, resizing, metadata removal, scope, stale e
     assert.match(photoReport.body,/Updated caption/);
     assert.ok(photoReport.body.includes('src="'+url+'"'));
     assert.match(photoReport.body,/Saved after photo/);
+    const pdf=await call('/inspections/photo-job/report.pdf',{cookie});
+    assert.equal(pdf.status,200);assert.equal(pdf.headers['content-type'],'application/pdf');
+    const {PDFDocument,PDFName,PDFRawStream}=await import('pdf-lib');
+    const doc=await PDFDocument.load(pdf.bytes);
+    assert.ok(doc.context.enumerateIndirectObjects().filter(([,o])=>o instanceof PDFRawStream&&String(o.dict.get(PDFName.of('Subtype')))==='/Image').length>=2);
     const removed=await call(base+'/edit',{cookie,form:{...fields,version:version(current.body),photoId,operation:'remove'}});assert.equal(removed.status,303,removed.body);
     assert.equal((await call(url,{cookie})).status,404);
     assert.doesNotMatch((await call('/inspections/photo-job/report',{cookie})).body,/Updated caption/);
@@ -279,6 +284,14 @@ test('owner report preview uses canonical included findings, client metadata, an
     const form={section:'roofing',item:'cover',version,rating:'Repair',notes:'Recorded <script>note</script>',c_0:'include',c_1:'include',c_2:'include',c_3:'exclude',defectTitle:'Exposed wiring',defectComment:'Consult a qualified electrician',defectCategory:'safety',defectLocation:'Utility area'};
     const saved=await call(edit,{cookie,form});assert.equal(saved.status,303,saved.body);
     const before=await engine.db.select().from(schema.inspectionResults);
+    assert.equal((await call(path+'.pdf')).location,'/login');
+    assert.equal((await call(path+'.pdf',{cookie,method:'POST'})).status,405);
+    assert.equal((await call('/inspections/absent/report.pdf',{cookie})).status,404);
+    const download=await call(path+'.pdf',{cookie});
+    assert.equal(download.status,200,download.body.slice(0,100));assert.equal(download.headers['cache-control'],'no-store');
+    assert.match(String(download.headers['content-disposition']),/report-job-draft.pdf/);
+    const {PDFDocument}=await import('pdf-lib');
+    assert.ok((await PDFDocument.load(download.bytes)).getPageCount()>=2);
     const report=await call(path,{cookie});
     assert.equal(report.status,200,report.body);assert.equal(report.headers['cache-control'],'no-store');
     for(const value of ['Owner preview','Roofing','Report Test Buyer','1998','2,450','January 5, 2027','1 of 2 supported items rated','Loose flashing','West side','Exposed wiring','Utility area','Consult a qualified electrician','Visible roof','Access limitation','Not rated','Recorded &lt;script&gt;note&lt;/script&gt;','href="#finding-0-0"'])assert.ok(report.body.includes(value),value);
@@ -290,3 +303,14 @@ test('owner report preview uses canonical included findings, client metadata, an
     await engine.db.update(schema.reports).set({status:REPORT_STATUS.PUBLISHED,publishedAt:now}).where(eq(schema.reports.inspectionId,'report-job'));
     assert.match((await call(path,{cookie})).body,/not the frozen published document/);
 }));
+
+test('PDF pagination and incomplete draft safeguards',async()=>{
+    const {renderDraft,ExportError}=await import('./report-pdf.mjs');
+    const {PDFDocument}=await import('pdf-lib');
+    const item={label:'Test finding',type:'rich',rating:'',levels:[],comments:[],custom:[],photos:[],notes:'Long narrative '.repeat(1000)};
+    const model={inspection:{propertyAddress:'Synthetic address',date:'2027-01-05'},sections:[{title:'Exterior',items:[item]}]};
+    const bytes=await renderDraft('Test Company',model,null);
+    assert.ok((await PDFDocument.load(bytes)).getPageCount()>3);
+    await assert.rejects(renderDraft('Test Company',{...model,collaborative:true},null),ExportError);
+    await assert.rejects(renderDraft('Test Company',{...model,sections:[{title:'Exterior',items:[{...item,notes:'',photos:[{id:crypto.randomUUID()}]}]}]},async()=>{throw new Error('missing');}),ExportError);
+});
