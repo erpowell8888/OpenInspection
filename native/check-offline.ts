@@ -1,0 +1,66 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {chromium} from '@playwright/test';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {once} from 'node:events';
+import {fileURLToPath} from 'node:url';
+import {createServer} from 'node:net';
+import sharp from 'sharp';
+import {openNativeEngine} from './engine';
+import {bootstrapOwner} from './start';
+import {createNativeServer} from './http';
+
+test('Chrome offline checklist survives offline reload, syncs notes and photo, protects conflicting edits',async()=>{
+    const dir=mkdtempSync(join(tmpdir(),'field-check-'));
+    const engine=openNativeEngine(join(dir,'test.db'),fileURLToPath(new URL('../migrations/',import.meta.url)),'sample');
+    const probe=createServer();probe.listen(0,'127.0.0.1');await once(probe,'listening');
+    const port=(probe.address() as {port:number}).port;await new Promise<void>(resolve=>probe.close(()=>resolve()));
+    const origin='http://127.0.0.1:'+port;
+    const server=createNativeServer(engine,origin,{photoDir:join(dir,'photos')});
+    const email='field@example.invalid',password=crypto.randomUUID();
+    let browser;
+    try{
+        await bootstrapOwner(engine,'sample',email,password);
+        server.listen(port,'127.0.0.1');await once(server,'listening');
+        const owner=await engine.authenticateOwner(email,password);
+        const template=await owner.createTemplate({name:'Roof',schema:{schemaVersion:2,sections:[{id:'ext',title:'Exterior',items:[{id:'roof',label:'Roof covering',type:'rich',ratingOptions:['Inspected','Repair'],ratingCustom:{defectOptions:['Repair']},tabs:{information:[],limitations:[],defects:[]}}]}]}});
+        await owner.createInspection({id:'sample-job',propertyAddress:'100 Synthetic Avenue',clientName:'Sample Client',templateId:template.id,date:'2027-02-01T12:00:00Z'});
+        browser=await chromium.launch({channel:'chrome',headless:true});
+        const ctx=await browser.newContext({viewport:{width:390,height:844}});
+        const page=await ctx.newPage();page.setDefaultTimeout(9000);
+        page.on('pageerror',err=>console.log('Browser error',err.message));
+        page.on('console',msg=>{if(msg.type()==='error')console.log(msg.text().slice(0,200));});
+        const status=async(s:string)=>{try{await page.locator('#message').filter({hasText:s}).waitFor();}catch{throw Error('Expected '+s+' got '+(await page.locator('body').innerText()).slice(0,400));}};
+        const unlock=async()=>{await page.fill('#pass','synthetic test phrase');await page.click('#open');await status('Ready offline');};
+        await page.goto(origin+'/login');
+        await page.fill('[name=email]',email);await page.fill('[name=password]',password);
+        await page.click('button.primary');await page.waitForURL(origin+'/');
+        await page.goto(origin+'/inspections/sample-job/edit');await page.click('a[href^="/field/"]');
+        await unlock();
+        await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+        await ctx.setOffline(true);await page.waitForFunction(()=>!navigator.onLine);
+        await page.selectOption('#rating','Repair');
+        await page.fill('#notes','Offline observations');
+        await page.click('#camera summary');
+        await page.setInputFiles('#photo',{name:'roof.jpg',mimeType:'image/jpeg',buffer:await sharp({create:{width:120,height:80,channels:3,background:'#233344'}}).jpeg().toBuffer()});
+        await page.fill('#caption','North roof');await page.click('#save');await status('Saved on this device');
+        await page.reload();await page.fill('#pass','wrong test passphrase');await page.click('#open');await status('Could not unlock');
+        await unlock();assert.equal(await page.inputValue('#notes'),'Offline observations');
+        await ctx.setOffline(false);await status('All saved changes synced');
+        const read=async()=> (await owner.loadFindings('sample-job')).sections[0]!.items[0]!;
+        const saved=await read();assert.equal(saved.notes,'Offline observations');assert.equal(saved.photos[0]!.caption,'North roof');
+        await ctx.setOffline(true);await page.waitForFunction(()=>!navigator.onLine);
+        await page.fill('#notes','Pending local note');await page.click('#save');await status('Saved on this device');
+        await owner.saveFinding('sample-job',{section:'ext',item:'roof',version:saved.version,rating:'Repair',notes:'Changed online'},async()=>true);
+        await ctx.setOffline(false);await status('Conflict');
+        assert.equal((await read()).notes,'Changed online');assert.equal(await page.inputValue('#notes'),'Pending local note');
+        assert.match(await page.innerText('#remote'),/Changed online/);
+        const cached=await page.evaluate(async()=>{const cache=await caches.open('hg-field-v1');return (await cache.keys()).map(r=>new URL(r.url).pathname);});
+        assert.deepEqual(cached.sort(),['/field/','/field/field.css','/field/field.js']);
+    }finally{
+        await browser?.close();server.closeAllConnections();server.close();engine.close();rmSync(dir,{recursive:true,force:true});
+    }
+});
