@@ -1,3 +1,4 @@
+import {reportMailer} from './report-email.mjs';
 // Acceptance tests hit a real HTTP socket and the existing engine, with synthetic data.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -23,16 +24,20 @@ const email='owner@example.invalid';
 const password='Synthetic-'+crypto.randomUUID();
 const template={name:'Synthetic checklist',schema:{schemaVersion:2,sections:[{id:'s_general',title:'General',items:[{id:'roof',label:'Roof',type:'rich',ratingOptions:['Inspected','Repair'],tabs:{information:[],limitations:[],defects:[]}}]}]}};
 
-async function fixture(run: (ctx: { call: ReturnType<typeof client>; engine: ReturnType<typeof openNativeEngine>; advance: (ms:number)=>void; file:string })=>Promise<void>) {
+async function fixture(run: (ctx: { call: ReturnType<typeof client>; engine: ReturnType<typeof openNativeEngine>; advance: (ms:number)=>void; file:string; sent:any[] })=>Promise<void>) {
     const dir=mkdtempSync(join(tmpdir(),'oi-http-'));
     const engine=openNativeEngine(join(dir,'native.sqlite'),migrations,'preview');
     let time=Date.now();
-    const server=createNativeServer(engine,origin,{now:()=>time,brand:'Example Inspection Company',photoDir:join(dir,'native.sqlite.photos')});
+    const sent:any[]=[];
+    const mailer=reportMailer({HG_REPORT_EMAIL_ENABLED:'1',HG_EMAIL_FROM:'team@example.invalid',HG_OWNER_EMAIL:'owner@example.invalid',RESEND_API_KEY:'fake'},origin,async (_url:string,req:any)=>{
+        sent.push(JSON.parse(req.body));return Response.json({id:'fake'});
+    });
+    const server=createNativeServer(engine,origin,{mailer,now:()=>time,brand:'Example Inspection Company',photoDir:join(dir,'native.sqlite.photos')});
     try {
         await bootstrapOwner(engine,'preview',email,password);
         await assert.rejects(bootstrapOwner(engine,'preview',email,password));
         server.listen(0,'127.0.0.1'); await once(server,'listening');
-        await run({call:client((server.address() as {port:number}).port),engine,advance:ms=>{time+=ms;},file:join(dir,'native.sqlite')});
+        await run({sent,call:client((server.address() as {port:number}).port),engine,advance:ms=>{time+=ms;},file:join(dir,'native.sqlite')});
     } finally {
         await new Promise<void>(resolve=>server.close(()=>resolve()));
         engine.close();rmSync(dir,{recursive:true,force:true});
@@ -315,7 +320,7 @@ test('PDF pagination and incomplete draft safeguards',async()=>{
     await assert.rejects(renderDraft('Test Company',{...model,sections:[{title:'Exterior',items:[{...item,notes:'',photos:[{id:crypto.randomUUID()}]}]}]},async()=>{throw new Error('missing');}),ExportError);
 });
 
-test('client release is frozen, scoped, gated, replaceable, expiring and revocable',()=>fixture(async({call,engine,advance,file})=>{
+test('client release is frozen, scoped, gated, replaceable, expiring and revocable',()=>fixture(async({call,engine,advance,file,sent})=>{
     const cookie=pair((await call('/login',{form:{email,password}})).cookie);
     const t=await call('/api/native/templates',{cookie,body:{...template,schema:{schemaVersion:2,sections:[{id:'ext',title:'Exterior',items:[{...template.schema.sections[0].items[0],ratingCustom:{defectOptions:['Repair']}}]}]}}});
     const made=await call('/api/native/inspections',{cookie,body:{id:'client-job',propertyAddress:'123 Portal Street',clientName:'Test Client',templateId:JSON.parse(t.body).id,date:'2027-01-05T12:00:00Z'}});
@@ -331,7 +336,20 @@ test('client release is frozen, scoped, gated, replaceable, expiring and revocab
     assert.equal((await call(action,{form:{action:'release'}})).status,401);
     assert.equal((await call(action,{cookie,form:{action:'release',approved:'yes',version:'bad'}})).status,409);
     const getCode=async()=>{const r=await release();assert.equal(r.status,200,r.body);return r.body.match(/readonly value="([A-Za-z0-9_-]{24})"/)![1];};
-    const code=await getCode();
+    const sendCopy=async(confirmRecipient:string,v:string)=>call(action,{cookie,form:{action:'release',approved:'yes',version:v,notify:'yes',recipient:'buyer@example.invalid',confirmRecipient}});
+    const v=await version(report);
+    assert.equal((await sendCopy('wrong@example.invalid',v)).status,400);
+    assert.equal((await sendCopy('buyer@example.invalid','bad')).status,409);
+    assert.equal(sent.length,0);
+    const receipt=await sendCopy('buyer@example.invalid',v);
+    assert.match(receipt.body,/Email accepted for buyer/);
+    const code=receipt.body.match(/readonly value="([A-Za-z0-9_-]{24})"/)![1];
+    assert.equal(sent.length,1);
+    assert.deepEqual(sent[0].to,['buyer@example.invalid']);
+    for(const body of [sent[0].html,sent[0].text]){
+        assert.ok(body.includes(code) && body.includes(origin+'/portal') && body.includes('Loyal to the Buyer'));
+        assert.doesNotMatch(body,/Approved narrative|Portal Street/);
+    }
     const login=async(code:string)=>call('/portal',{form:{code}});
     assert.equal((await login('bad')).status,403);
     const opened=await login(code);assert.equal(opened.status,303);
@@ -402,3 +420,18 @@ test('confirmed scheduler bookings import once, retry after a missing template, 
         assert.equal((await engine.scheduler.sync(config)).cancelled,0);
     }finally{source.close();}
 }));
+
+test('report mail is opt-in, checks access on retry and uses one idempotency key',async()=>{
+    assert.equal(reportMailer({},origin),null);
+    const calls:any[]=[];
+    const mail=reportMailer({HG_REPORT_EMAIL_ENABLED:'1',HG_EMAIL_FROM:'team@example.invalid',HG_OWNER_EMAIL:'owner@example.invalid',RESEND_API_KEY:'fake'},origin,async (_:string,req:any)=>{
+        calls.push(req);return calls.length===1?new Response(null,{status:503}):Response.json({id:'ok'});
+    })!;
+    const send=(active:()=>Promise<boolean>)=>mail('test@example.invalid','a'.repeat(24),active);
+    assert.equal(await send(async()=>false),false);
+    assert.equal(calls.length,0);
+    let checks=0;
+    assert.equal(await send(async()=>++checks>0),true);
+    assert.equal(checks,2);
+    assert.equal(calls[0].headers['Idempotency-Key'],calls[1].headers['Idempotency-Key']);
+});
