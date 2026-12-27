@@ -154,3 +154,11 @@ The native server opens a separate scheduler SQLite file read-only once per minu
 - Requires one active owner. Confirmed rows create primary inspection reports. The appointment panel carries the local Central time, contact information and original itemized quote. Pricing is informational only. Realtor-submitted jobs need the buyer identified separately.
 - Cancellation preserves the inspection record and evidence, revokes native customer access and marks uncompleted appointments cancelled. No reverse synchronization, new calendar invitations, payment actions or customer mail are performed by the bridge. Already linked confirmations do not overwrite subsequent edits.
 - Test first on disposable copies, review dashboard warnings and verify owner, template IDs, date cutoff, billing requirements and backup coverage before activating. Back up the two databases and photo directory together.
+
+### Offline field checklist
+
+While signed in online, open a saved inspection and choose Offline checklist. Use a trusted device with HTTPS, service workers and persistent browser storage. Bookmark the exact URL (including its #job suffix) in the same browser profile. Choose a separate, unique passphrase of at least 12 characters and wait for Ready offline. Test reopening in airplane mode before leaving coverage. Only editable rich items are loaded. Photos already on the server are listed by caption, not downloaded.
+
+Use Save on device before changing items or leaving the page. Each item can queue one new custom defect before syncing, plus multiple photos (one file per save). Saved drafts and photo bytes are encrypted in IndexedDB. The service worker caches only the field shell. Lock the checklist when stepping away. Signing out of the owner workspace does not remove device copies. Clearing browser data, private browsing, device eviction, or losing the passphrase can permanently lose unsynced work.
+
+Keep the unlocked page open to sync on reconnect, or press Sync now. For an expired session sign into the original owner account in another tab. A stale version or uncertain response leaves local edits in place. Compare notes and attachments with the server before discarding any local copy. Verify the report and all images online before release, then remove the local copy. Use one tab per inspection. No background upload after closing the page.
