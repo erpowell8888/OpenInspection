@@ -291,7 +291,7 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
                     const editor=await owner.loadFindings(id);
                     const sectionId=query.get('section')??'', itemId=query.get('item')??'';
                     if((sectionId||itemId)&&!editor.sections.some(s=>s.id===sectionId&&s.items.some(i=>i.id===itemId))) throw new EditorError(404,'Checklist item not found');
-                    return send(res,200,editorPage(brand,editor,{sectionId,itemId,saved:query.get('saved')==='1',photoSaved:query.get('photoSaved')==='1',photosEnabled:!!photoStore}));
+                    return send(res,200,editorPage(brand,editor,{booking:engine.scheduler.card(id),sectionId,itemId,saved:query.get('saved')==='1',photoSaved:query.get('photoSaved')==='1',photosEnabled:!!photoStore}));
                 } catch(error) {
                     if(error instanceof EditorError) return send(res,error.status,editorErrorPage(brand,id,error.message,draft));
                     throw error;
@@ -302,7 +302,7 @@ export function createNativeServer(engine: Engine, origin: string, options: { no
                 const q=(query.get('q')??'').trim().slice(0,200);
                 const status=(query.get('status')??'').slice(0,100);
                 const notice=query.get('saved')==='template'?'Checklist saved.':query.get('saved')==='inspection'?'Inspection record saved.':'';
-                return send(res,200,dashboardPage(brand,inspections,templates,{q,status,id:randomUUID(),notice}));
+                return send(res,200,dashboardPage(brand,inspections,templates,{q,status,id:randomUUID(),notice,warning:engine.scheduler.notice()}));
             }
             if (req.method === 'POST' && path === '/templates') {
                 const data=await input(req);
