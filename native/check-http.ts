@@ -1,3 +1,5 @@
+import {persistentWorkspace} from './persistent';
+import {writeFileSync,readFileSync,unlinkSync} from 'node:fs';
 import {reportMailer} from './report-email.mjs';
 // Acceptance tests hit a real HTTP socket and the existing engine, with synthetic data.
 import assert from 'node:assert/strict';
@@ -434,4 +436,26 @@ test('report mail is opt-in, checks access on retry and uses one idempotency key
     assert.equal(await send(async()=>++checks>0),true);
     assert.equal(checks,2);
     assert.equal(calls[0].headers['Idempotency-Key'],calls[1].headers['Idempotency-Key']);
+});
+
+test('owner and photos survive a restart without bootstrap secrets and missing data stops startup',async()=>{
+    const root=mkdtempSync(join(tmpdir(),'oi-storage-'));
+    const open=(pw='')=>persistentWorkspace(root,'preview',pw?email:'',pw,bootstrapOwner);
+    try {
+        await assert.rejects(open());
+        const first=await open(password);
+        const photo=join(first.photos,'fixture.jpg');
+        writeFileSync(photo,'fixture');
+        first.engine.close();
+        for(const pw of ['','Changed-'+crypto.randomUUID()]){
+            const next=await open(pw);
+            try{
+                assert.ok(await next.engine.authenticateOwner(email,password));
+                if(pw)await assert.rejects(next.engine.authenticateOwner(email,pw));
+                assert.equal(readFileSync(photo,'utf8'),'fixture');
+            }finally{next.engine.close();}
+        }
+        unlinkSync(join(root,'home-guard-inspections','inspections.sqlite'));
+        await assert.rejects(open(password),/incomplete/);
+    }finally{rmSync(root,{recursive:true,force:true});}
 });
