@@ -1,4 +1,5 @@
 // Explicit local bootstrap and start. No remote account setup or implicit seed.
+import { persistentWorkspace } from './persistent';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
@@ -24,10 +25,17 @@ export async function bootstrapOwner(engine: ReturnType<typeof openNativeEngine>
 
 async function main() {
     const { OI_NATIVE_DB, OI_NATIVE_TENANT, OI_NATIVE_ORIGIN, OI_NATIVE_OWNER_EMAIL, OI_NATIVE_OWNER_PASSWORD } = process.env;
-    if (!OI_NATIVE_DB || !OI_NATIVE_TENANT) throw new Error('Set native database and workspace configuration');
+    const root=process.env.OI_STORAGE_ROOT;
+    if ((root && (OI_NATIVE_DB || process.env.OI_NATIVE_PHOTO_DIR || process.argv[2]!=='serve')) || (!root && !OI_NATIVE_DB) || !OI_NATIVE_TENANT) throw new Error('Set native database and workspace configuration');
     process.umask(0o077);
     const migrations=fileURLToPath(new URL('../migrations/',import.meta.url));
-    const engine=openNativeEngine(OI_NATIVE_DB,migrations,OI_NATIVE_TENANT);
+    if(root && process.env.RENDER==='true'){
+        const {readFileSync}=await import('node:fs');
+        if(root!=='/var/data' || !readFileSync('/proc/self/mountinfo','utf8').split('\n').some(line=>line.split(' ')[4]===root))throw Error('Missing persistent mount');
+    }
+    const workspace=root?await persistentWorkspace(root,OI_NATIVE_TENANT,OI_NATIVE_OWNER_EMAIL??'',OI_NATIVE_OWNER_PASSWORD??'',bootstrapOwner):null;
+    delete process.env.OI_NATIVE_OWNER_PASSWORD;
+    const engine=workspace?.engine??openNativeEngine(OI_NATIVE_DB!,migrations,OI_NATIVE_TENANT);
     if (process.argv[2]==='bootstrap') {
         try { await bootstrapOwner(engine,OI_NATIVE_TENANT,OI_NATIVE_OWNER_EMAIL??'',OI_NATIVE_OWNER_PASSWORD??''); console.log('Owner created. Remove the bootstrap password from the environment.'); }
         finally {engine.close();}
@@ -40,7 +48,7 @@ async function main() {
         const port=Number(process.env.PORT??(origin.port||3000));
         if (origin.protocol==='http:' && (!['127.0.0.1','::1'].includes(host) || Number(origin.port||80)!==port)) throw new Error('HTTP preview must bind to the matching loopback port');
         if (!Number.isInteger(port)||port<1||port>65535) throw new Error('Invalid port');
-        const server=createNativeServer(engine,OI_NATIVE_ORIGIN,{mailer:reportMailer(process.env,OI_NATIVE_ORIGIN),brand:process.env.OI_NATIVE_BRAND_NAME,photoDir:resolve(process.env.OI_NATIVE_PHOTO_DIR??OI_NATIVE_DB+'.photos')});
+        const server=createNativeServer(engine,OI_NATIVE_ORIGIN,{mailer:reportMailer(process.env,OI_NATIVE_ORIGIN),brand:process.env.OI_NATIVE_BRAND_NAME,photoDir:workspace?.photos??resolve(process.env.OI_NATIVE_PHOTO_DIR??OI_NATIVE_DB+'.photos')});
         server.on('error',()=>{console.error('Native HTTP listener failed');engine.close();process.exitCode=1;});
         server.listen(port,host,()=>console.log('Native inspection HTTP server listening'));
         const path=process.env.HG_SCHEDULER_READ_PATH;
